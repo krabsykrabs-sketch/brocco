@@ -6,6 +6,7 @@ import { rateLimit } from "@/lib/rate-limit";
 import { validateRecipeInput, serializeRecipe, describeRecipeValidation } from "@/lib/recipes";
 import { UTILITY_MODEL } from "@/lib/models";
 import { userTranslator } from "@/lib/i18n-server";
+import { declaredBodyTooLarge } from "@/lib/validation";
 
 const anthropic = new Anthropic();
 
@@ -13,6 +14,9 @@ const anthropic = new Anthropic();
 const MAX_IMAGE_B64 = 5_000_000; // ~3.7MB binary
 const MAX_IMAGES = 4;
 const ALLOWED_TYPES = ["image/jpeg", "image/png", "image/webp"] as const;
+// The most a valid request can weigh: every image at its cap plus JSON
+// framing and data-URL prefixes.
+const MAX_BODY_BYTES = MAX_IMAGES * MAX_IMAGE_B64 + 64 * 1024;
 
 /**
  * POST /api/recipes/scan — extract a recipe from photos of a cookbook page.
@@ -28,6 +32,13 @@ export async function POST(request: NextRequest) {
   const t = await userTranslator(session.userId);
   if (!rateLimit(`recipe-scan:${session.userId}`, 20, 60 * 60 * 1000)) {
     return NextResponse.json({ error: t("api.scan.limit") }, { status: 429 });
+  }
+
+  // Refuse from the declared length before request.json() buffers and parses
+  // it all; the per-image check below remains the backstop when the header
+  // is absent.
+  if (declaredBodyTooLarge(request.headers.get("content-length"), MAX_BODY_BYTES)) {
+    return NextResponse.json({ error: t("api.scan.imageTooLarge") }, { status: 413 });
   }
 
   const body = await request.json().catch(() => ({}));

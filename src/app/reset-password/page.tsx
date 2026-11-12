@@ -75,6 +75,7 @@ function ResetPasswordForm() {
         </label>
         <input
           id="password"
+          autoComplete="new-password"
           type="password"
           value={password}
           onChange={(e) => setPassword(e.target.value)}
@@ -90,6 +91,7 @@ function ResetPasswordForm() {
         </label>
         <input
           id="confirm"
+          autoComplete="new-password"
           type="password"
           value={confirm}
           onChange={(e) => setConfirm(e.target.value)}
@@ -119,7 +121,7 @@ export default function ResetPasswordPage() {
       <div className="w-full max-w-sm sticker-lg p-6">
         <div className="text-center mb-8">
           {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img src="/brand/brocco-runner.png" alt={t("auth.mascotAlt")} className="h-32 mx-auto mb-4" />
+          <img src="/brand/brocco-runner.png" alt={t("auth.mascotAlt")} width={411} height={540} className="h-32 w-auto mx-auto mb-4" />
           <h1 className="text-2xl font-extrabold text-ink">{t("auth.chooseNewPassword")}</h1>
         </div>
         <Suspense fallback={<div className="text-moss text-center">{t("common.loading")}</div>}>

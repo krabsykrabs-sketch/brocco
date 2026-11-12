@@ -3,12 +3,15 @@
 import { useT, useLang } from "@/app/features-provider";
 import { fmtDate, fmtNumber, type Lang } from "@/lib/i18n";
 
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect } from "react";
 import Link from "next/link";
 import { PageHeader } from "../nav";
 import { categoryMeta, getWorkoutTypeColor } from "@/lib/categories";
 import { useWeeklyGoals, WeeklyGoalsTracker } from "@/app/weekly-goals-tracker";
-import { useScreenContext, useDataChanged } from "@/lib/capture-context";
+import { useScreenContext } from "@/lib/capture-context";
+import { useApi, apiFetch } from "@/lib/use-api";
+import { localToday, addDaysIso } from "@/lib/local-date";
+import { LoadError, StaleStrip } from "@/app/components/load-state";
 import { useFeatures } from "../features-provider";
 import { anyLifeFeature } from "@/lib/features";
 import { isCompatibleType } from "@/lib/activity-types";
@@ -196,23 +199,16 @@ function ExtraActivityRow({ activity }: { activity: ActivityRow }) {
 
 function WeeklyReviewCard() {
   const t = useT();
-  const [review, setReview] = useState<{ text: string; weekStart: string } | null>(null);
-  const [dismissed, setDismissed] = useState(true); // assume dismissed until checked
+  // Optional garnish: a failed load simply shows no card.
+  const { data } = useApi<{ available?: boolean; review?: string; weekStart: string }>("/api/weekly-review");
+  const [dismissedWeek, setDismissedWeek] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
 
-  useEffect(() => {
-    fetch("/api/weekly-review")
-      .then((r) => (r.ok ? r.json() : null))
-      .then((d) => {
-        if (!d?.available || !d.review) return;
-        const dismissedWeek = localStorage.getItem("brocco_review_dismissed");
-        setDismissed(dismissedWeek === d.weekStart);
-        setReview({ text: d.review, weekStart: d.weekStart });
-      })
-      .catch(() => {});
-  }, []);
-
-  if (!review || dismissed) return null;
+  const review = data?.available && data.review ? { text: data.review, weekStart: data.weekStart } : null;
+  if (!review || dismissedWeek === review.weekStart) return null;
+  let storedDismissal: string | null = null;
+  try { storedDismissal = localStorage.getItem("brocco_review_dismissed"); } catch { /* blocked */ }
+  if (storedDismissal === review.weekStart) return null;
 
   return (
     <section className="mb-3">
@@ -224,10 +220,10 @@ function WeeklyReviewCard() {
           </button>
           <button
             onClick={() => {
-              localStorage.setItem("brocco_review_dismissed", review.weekStart);
-              setDismissed(true);
+              try { localStorage.setItem("brocco_review_dismissed", review.weekStart); } catch { /* blocked */ }
+              setDismissedWeek(review.weekStart);
             }}
-            className="text-moss hover:text-ink leading-none"
+            className="tap-target text-moss hover:text-ink leading-none"
             aria-label={t("today.dismissReview")}
           >
             &times;
@@ -251,7 +247,7 @@ function BriefingCard({ briefing, loading }: { briefing: string | null; loading:
 
   return (
     <section className="mb-4">
-      <div className="sticker-lg bg-[#eef6d4] px-4 py-3 flex gap-3 items-start">
+      <div className="sticker-lg bg-brocco-soft px-4 py-3 flex gap-3 items-start">
         {/* eslint-disable-next-line @next/next/no-img-element */}
         <img src="/icons/icon-64.png" alt="" className="w-7 h-7 flex-shrink-0 rounded-full border-2 border-ink" />
         {loading ? (
@@ -282,9 +278,7 @@ function UnconfirmedCard({ items, today }: { items: UnconfirmedItem[]; today: st
   const t = useT();
   const lang = useLang();
   if (items.length === 0) return null;
-  const yesterday = new Date(`${today}T00:00:00`);
-  yesterday.setDate(yesterday.getDate() - 1);
-  const yIso = `${yesterday.getFullYear()}-${String(yesterday.getMonth() + 1).padStart(2, "0")}-${String(yesterday.getDate()).padStart(2, "0")}`;
+  const yIso = addDaysIso(today, -1);
   const dayLabel = (iso: string) =>
     iso === yIso ? t("confirm.yesterday") : fmtDate(iso, lang, { weekday: "long" });
   return (
@@ -364,44 +358,46 @@ export default function TodayView() {
   const t = useT();
   const lang = useLang();
   const goals = useWeeklyGoals();
-  const [data, setData] = useState<TodayData | null>(null);
-  const [briefing, setBriefing] = useState<string | null>(null);
-  const [briefingLoading, setBriefingLoading] = useState(true);
-  const [loading, setLoading] = useState(true);
-
-  const fetchData = useCallback(() => {
-    fetch("/api/today")
-      .then((r) => {
-        if (!r.ok) throw new Error(`today fetch failed: ${r.status}`);
-        return r.json();
-      })
-      .then(setData)
-      .catch(() => {}) // keeps previous data on refetch failure; initial failure -> error state below
-      .finally(() => setLoading(false));
-  }, []);
+  const { data, error, loading, fetchedAt, refresh, mutate } = useApi<TodayData>("/api/today", {
+    domains: ["calendar", "tasks", "plan", "activities", "health"],
+  });
+  // The briefing is generated text: slow, optional, and never a reason to
+  // hold the agenda back — a failure just shows the fallback line.
+  const briefingApi = useApi<{ briefing?: string | null }>("/api/briefing");
+  const briefing = briefingApi.data?.briefing || null;
+  const briefingLoading = briefingApi.loading;
 
   useEffect(() => {
-    fetchData();
-    fetch("/api/briefing").then((r) => r.json()).then((d) => setBriefing(d.briefing || null)).catch(() => {}).finally(() => setBriefingLoading(false));
-    // Weekly outline→detailed promotion (moved from the old dashboard)
-    const lastPromo = localStorage.getItem("brocco_last_promo");
-    const today = new Date().toISOString().slice(0, 10);
-    if (!lastPromo || lastPromo < today) {
-      fetch("/api/plan/promote", { method: "POST" }).then(() => localStorage.setItem("brocco_last_promo", today)).catch(() => {});
-    }
-  }, [fetchData]);
+    // Weekly outline→detailed promotion (moved from the old dashboard). Once
+    // per LOCAL day, and the gate is only set when the call actually worked —
+    // a failed promotion must be retried on the next open, not skipped until
+    // tomorrow.
+    let lastPromo: string | null = null;
+    try { lastPromo = localStorage.getItem("brocco_last_promo"); } catch { /* blocked */ }
+    const today = localToday();
+    if (lastPromo && lastPromo >= today) return;
+    apiFetch("/api/plan/promote", { method: "POST" })
+      .then((r) => {
+        if (!r.ok) return;
+        try { localStorage.setItem("brocco_last_promo", today); } catch { /* blocked */ }
+      })
+      .catch(() => {});
+  }, []);
 
   useScreenContext(
     { name: "today", rangeStart: data?.date, rangeEnd: data?.date },
     [data?.date]
   );
-  useDataChanged(["calendar", "tasks", "plan", "activities", "health"], fetchData);
 
-  if (loading || !data) {
+  if (!data) {
     return (
       <main className="min-h-screen max-w-2xl mx-auto px-4">
         <PageHeader title={t("today.title")} />
-        <div className="text-moss text-center py-12 font-semibold">{loading ? t("common.loading") : t("today.failedLoad")}</div>
+        {error && !loading ? (
+          <LoadError error={error} onRetry={refresh} />
+        ) : (
+          <div className="text-moss text-center py-12 font-semibold">{t("common.loading")}</div>
+        )}
       </main>
     );
   }
@@ -441,6 +437,8 @@ export default function TodayView() {
   return (
     <main className="min-h-screen max-w-2xl mx-auto px-4 pb-28 md:pb-12">
       <PageHeader title={t("today.title")} />
+
+      <StaleStrip error={error} fetchedAt={fetchedAt} onRetry={refresh} className="mt-3" />
 
       {/* Date + greeting */}
       <div className="mt-3 mb-3">
@@ -553,8 +551,8 @@ export default function TodayView() {
         <OnboardingSheet
           onDone={() => {
             // Close at once; the refetch brings the new timezone's "today"
-            setData((d) => (d ? { ...d, onboardingCompleted: true } : d));
-            fetchData();
+            mutate((d) => (d ? { ...d, onboardingCompleted: true } : d));
+            void refresh();
           }}
         />
       )}

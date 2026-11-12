@@ -1,64 +1,39 @@
 import { prisma } from "@/lib/db";
-import crypto from "crypto";
 import type { Activity } from "@prisma/client";
 import { userTranslator } from "@/lib/i18n-server";
+import { fetchWithTimeout } from "@/lib/fetch-timeout";
+import { encryptToken, decryptToken, decryptTokenDetailed } from "@/lib/token-crypto";
+import { isDetailPayload, stravaUpdateFor } from "@/lib/strava-merge";
 
 const STRAVA_API = "https://www.strava.com/api/v3";
 const STRAVA_OAUTH = "https://www.strava.com/oauth";
 
-// Simple encryption for tokens at rest
-const ALGO = "aes-256-cbc";
+// Token encryption lives in token-crypto.ts (pure, fixture-tested). Re-exported
+// because the callback route and intervals-icu.ts import it from here.
+export { encryptToken, decryptToken, decryptTokenDetailed };
 
-/**
- * Keys in order of preference. New tokens are always written with the first;
- * reads try each in turn, so tokens written before TOKEN_ENCRYPTION_KEY was
- * introduced (encrypted with SESSION_SECRET) stay readable and get migrated
- * on first use — setting the new variable used to break every existing
- * Strava connection with "bad decrypt".
- */
-function encryptionKeys(): Buffer[] {
-  const secrets = [process.env.TOKEN_ENCRYPTION_KEY, process.env.SESSION_SECRET].filter(
-    (v, i, arr): v is string => !!v && arr.indexOf(v) === i
-  );
-  if (secrets.length === 0) throw new Error("No token encryption key configured");
-  return secrets.map((sec) => crypto.createHash("sha256").update(sec).digest());
-}
-
-export function encryptToken(token: string): string {
-  const iv = crypto.randomBytes(16);
-  const cipher = crypto.createCipheriv(ALGO, encryptionKeys()[0], iv);
-  let encrypted = cipher.update(token, "utf8", "hex");
-  encrypted += cipher.final("hex");
-  return iv.toString("hex") + ":" + encrypted;
-}
-
-/** Decrypts with whichever configured key fits; `legacy` = not the current key, so re-encrypt when convenient. */
-export function decryptTokenDetailed(encrypted: string): { value: string; legacy: boolean } {
-  const [ivHex, data] = encrypted.split(":");
-  const iv = Buffer.from(ivHex, "hex");
-  const keys = encryptionKeys();
-  let lastErr: unknown = null;
-  for (let i = 0; i < keys.length; i++) {
-    try {
-      const decipher = crypto.createDecipheriv(ALGO, keys[i], iv);
-      let decrypted = decipher.update(data, "hex", "utf8");
-      decrypted += decipher.final("utf8");
-      return { value: decrypted, legacy: i > 0 };
-    } catch (err) {
-      lastErr = err;
-    }
+/** A non-2xx answer from Strava, with the status so callers can tell 404 from 401 from 5xx. */
+export class StravaHttpError extends Error {
+  readonly status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = "StravaHttpError";
+    this.status = status;
   }
-  throw lastErr instanceof Error ? lastErr : new Error("Token could not be decrypted with any configured key");
-}
-
-export function decryptToken(encrypted: string): string {
-  return decryptTokenDetailed(encrypted).value;
 }
 
 /**
- * Get a valid access token for a user, refreshing if expired.
+ * Refreshes in flight, per user. A webhook event and a chat message arriving
+ * together both used to find the token expired and both POST the same
+ * refresh token; Strava may rotate it on use, so the slower request could
+ * store a pair the faster one had already superseded. One process, one
+ * refresh per user at a time (single container — see rate-limit.ts).
  */
-export async function getValidToken(userId: string): Promise<string> {
+const refreshInFlight = new Map<string, Promise<string>>();
+
+async function readStoredTokens(
+  userId: string
+): Promise<{ accessToken: string; refreshToken: string; fresh: boolean }> {
   const profile = await prisma.userProfile.findUnique({
     where: { userId },
   });
@@ -71,23 +46,58 @@ export async function getValidToken(userId: string): Promise<string> {
   const refresh = decryptTokenDetailed(profile.stravaRefreshToken);
   const accessToken = access.value;
   const refreshToken = refresh.value;
-  // Lazy key migration: rewrite tokens that were sealed with an older key.
+  // Lazy migration: rewrite tokens that were sealed with an older key or in
+  // the pre-GCM format. Conditional on the row still holding exactly what we
+  // read, so it can never write a stale pair over a refresh that landed in
+  // between.
   if (access.legacy || refresh.legacy) {
     await prisma.userProfile
-      .update({
-        where: { userId },
+      .updateMany({
+        where: {
+          userId,
+          stravaAccessToken: profile.stravaAccessToken,
+          stravaRefreshToken: profile.stravaRefreshToken,
+        },
         data: { stravaAccessToken: encryptToken(accessToken), stravaRefreshToken: encryptToken(refreshToken) },
       })
       .catch(() => {});
   }
 
-  // Check if token is expired (with 5 min buffer)
-  if (profile.stravaTokenExpiresAt && profile.stravaTokenExpiresAt > new Date(Date.now() + 5 * 60 * 1000)) {
-    return accessToken;
-  }
+  // Expired? (with 5 min buffer)
+  const fresh =
+    !!profile.stravaTokenExpiresAt && profile.stravaTokenExpiresAt > new Date(Date.now() + 5 * 60 * 1000);
+  return { accessToken, refreshToken, fresh };
+}
+
+/**
+ * Get a valid access token for a user, refreshing if expired.
+ */
+export async function getValidToken(userId: string): Promise<string> {
+  const pending = refreshInFlight.get(userId);
+  if (pending) return pending;
+
+  const stored = await readStoredTokens(userId);
+  if (stored.fresh) return stored.accessToken;
+
+  // Someone else may have started a refresh while we were reading.
+  const started = refreshInFlight.get(userId);
+  if (started) return started;
+
+  const refreshing = refreshStravaToken(userId).finally(() => {
+    refreshInFlight.delete(userId);
+  });
+  refreshInFlight.set(userId, refreshing);
+  return refreshing;
+}
+
+async function refreshStravaToken(userId: string): Promise<string> {
+  // Re-read inside the single-flight section: our caller's read may predate
+  // a refresh that has just finished and left the map.
+  const { accessToken, refreshToken, fresh } = await readStoredTokens(userId);
+  if (fresh) return accessToken;
 
   // Refresh the token
-  const res = await fetch(`${STRAVA_OAUTH}/token`, {
+  const res = await fetchWithTimeout(`${STRAVA_OAUTH}/token`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -115,7 +125,7 @@ export async function getValidToken(userId: string): Promise<string> {
         })
         .catch(() => {});
     }
-    throw new Error(`Strava token refresh failed: ${res.status}`);
+    throw new StravaHttpError(`Strava token refresh failed: ${res.status}`, res.status);
   }
 
   const data = await res.json();
@@ -133,14 +143,19 @@ export async function getValidToken(userId: string): Promise<string> {
   return data.access_token;
 }
 
+/** True when the error says Strava no longer accepts this user's authorization. */
+export function isStravaAuthRevoked(err: unknown): boolean {
+  return err instanceof StravaHttpError && (err.status === 400 || err.status === 401);
+}
+
 /**
  * Record how a sync attempt went. Success clears the error and the
  * reconnect flag; failure stores a short human-readable reason. Every sync
  * path (webhook, auto-sync, freshness gate, manual) reports through this so
  * Settings can show one honest health line.
  *
- * Deliberately does NOT touch stravaLastSyncAt: that column doubles as the
- * optimistic-lock claim in auto-sync and strava-fresh, which own it.
+ * Deliberately does NOT touch stravaLastSyncAt: that column is the sync
+ * cursor and only syncRecentActivities (after a clean pass) may advance it.
  */
 export async function recordSyncOutcome(userId: string, error: string | null): Promise<void> {
   await prisma.userProfile
@@ -154,15 +169,54 @@ export async function recordSyncOutcome(userId: string, error: string | null): P
 }
 
 /**
+ * How long a sync claim is honoured. A healthy incremental pass takes
+ * seconds; the lease only has to outlive a slow one. If the process dies
+ * mid-sync the claim simply expires — nothing has to clean it up.
+ */
+export const STRAVA_SYNC_LEASE_MS = 5 * 60 * 1000;
+
+/**
+ * Claim the right to run a sync for this user. Returns false when another
+ * request holds an unexpired claim.
+ *
+ * This used to be done by writing "now" into stravaLastSyncAt, which made
+ * the cursor lie: while a sync ran (and forever, if it crashed before the
+ * release) the column said "synced just now" although nothing had been
+ * stored. The lease is its own column, so the cursor only ever means
+ * "everything up to here is in the database".
+ */
+export async function claimStravaSync(userId: string): Promise<boolean> {
+  const now = new Date();
+  const claim = await prisma.userProfile.updateMany({
+    where: {
+      userId,
+      OR: [
+        { stravaSyncClaimedAt: null },
+        { stravaSyncClaimedAt: { lt: new Date(now.getTime() - STRAVA_SYNC_LEASE_MS) } },
+      ],
+    },
+    data: { stravaSyncClaimedAt: now },
+  });
+  return claim.count > 0;
+}
+
+/** Give the claim back so the next caller need not wait for it to expire. */
+export async function releaseStravaSync(userId: string): Promise<void> {
+  await prisma.userProfile
+    .updateMany({ where: { userId }, data: { stravaSyncClaimedAt: null } })
+    .catch(() => {});
+}
+
+/**
  * Fetch a single activity from Strava by ID.
  */
 export async function fetchStravaActivity(accessToken: string, activityId: string) {
-  const res = await fetch(`${STRAVA_API}/activities/${activityId}`, {
+  const res = await fetchWithTimeout(`${STRAVA_API}/activities/${activityId}`, {
     headers: { Authorization: `Bearer ${accessToken}` },
   });
 
   if (!res.ok) {
-    throw new Error(`Strava activity fetch failed: ${res.status}`);
+    throw new StravaHttpError(`Strava activity fetch failed: ${res.status}`, res.status);
   }
 
   return res.json();
@@ -183,12 +237,12 @@ export async function fetchStravaActivities(
   });
   if (after) params.set("after", String(after));
 
-  const res = await fetch(`${STRAVA_API}/athlete/activities?${params}`, {
+  const res = await fetchWithTimeout(`${STRAVA_API}/athlete/activities?${params}`, {
     headers: { Authorization: `Bearer ${accessToken}` },
   });
 
   if (!res.ok) {
-    throw new Error(`Strava activities fetch failed: ${res.status}`);
+    throw new StravaHttpError(`Strava activities fetch failed: ${res.status}`, res.status);
   }
 
   return res.json();
@@ -204,13 +258,15 @@ export async function fetchActivityStreams(
   activityId: string
 ): Promise<Record<string, { data: unknown[] }> | null> {
   const keys = "time,distance,heartrate,velocity_smooth,moving,cadence,watts";
-  const res = await fetch(
+  // Streams of a long ride are a few MB — give them more room than the default.
+  const res = await fetchWithTimeout(
     `${STRAVA_API}/activities/${activityId}/streams?keys=${keys}&key_by_type=true`,
-    { headers: { Authorization: `Bearer ${accessToken}` } }
+    { headers: { Authorization: `Bearer ${accessToken}` } },
+    20_000
   );
 
   if (!res.ok) {
-    throw new Error(`Strava streams fetch failed: ${res.status}`);
+    throw new StravaHttpError(`Strava streams fetch failed: ${res.status}`, res.status);
   }
 
   const data = await res.json();
@@ -243,7 +299,7 @@ export interface StravaLap {
  */
 export async function fetchActivityLaps(accessToken: string, activityId: string): Promise<StravaLap[] | null> {
   try {
-    const res = await fetch(`${STRAVA_API}/activities/${activityId}/laps`, {
+    const res = await fetchWithTimeout(`${STRAVA_API}/activities/${activityId}/laps`, {
       headers: { Authorization: `Bearer ${accessToken}` },
     });
     if (!res.ok) return null;
@@ -368,32 +424,54 @@ export async function storeStravaActivity(
     rawData: stravaActivity as object,
   };
 
+  // Everything Strava knows about the activity. On a row that already exists
+  // only part of it may be written — see strava-merge.ts.
+  const incoming = {
+    name: data.name,
+    activityType: data.activityType,
+    distanceKm: data.distanceKm,
+    durationMin: data.durationMin,
+    movingTimeMin: data.movingTimeMin,
+    avgPacePerKm: data.avgPacePerKm,
+    paceSecondsPerKm: data.paceSecondsPerKm,
+    avgHeartRate: data.avgHeartRate,
+    maxHeartRate: data.maxHeartRate,
+    elevationGainM: data.elevationGainM,
+    avgCadence: data.avgCadence,
+    avgWatts: data.avgWatts,
+    calories: data.calories,
+    perceivedEffort: data.perceivedEffort,
+    startDate: data.startDate,
+    startDateLocal: data.startDateLocal,
+    splits: data.splits,
+    rawData: data.rawData,
+  };
+
+  // What is already stored decides what may be overwritten: fields the
+  // athlete corrected by hand stay theirs, and a summary payload (list
+  // endpoint) must not null calories/RPE or replace a detailed rawData.
+  const incomingIsDetail = isDetailPayload(stravaActivity);
+  const existing = await prisma.activity.findUnique({
+    where: { userId_stravaId: { userId, stravaId } },
+    // rawData is only needed to answer "is the stored payload a detail one?",
+    // which only matters when the incoming one is not.
+    select: { userEditedFields: true, rawData: !incomingIsDetail },
+  });
+  const update = existing
+    ? stravaUpdateFor(
+        incoming,
+        { userEditedFields: existing.userEditedFields, rawDataIsDetail: isDetailPayload(existing.rawData) },
+        incomingIsDetail
+      )
+    : incoming;
+
   // Upsert by userId+stravaId composite unique for deduplication
   // This allows multiple users to have the same Strava activity
   const result = await prisma.activity.upsert({
     where: {
       userId_stravaId: { userId, stravaId },
     },
-    update: {
-      name: data.name,
-      activityType: data.activityType,
-      distanceKm: data.distanceKm,
-      durationMin: data.durationMin,
-      movingTimeMin: data.movingTimeMin,
-      avgPacePerKm: data.avgPacePerKm,
-      paceSecondsPerKm: data.paceSecondsPerKm,
-      avgHeartRate: data.avgHeartRate,
-      maxHeartRate: data.maxHeartRate,
-      elevationGainM: data.elevationGainM,
-      avgCadence: data.avgCadence,
-      avgWatts: data.avgWatts,
-      calories: data.calories,
-      perceivedEffort: data.perceivedEffort,
-      startDate: data.startDate,
-      startDateLocal: data.startDateLocal,
-      splits: data.splits,
-      rawData: data.rawData,
-    },
+    update,
     create: data,
   });
 
@@ -405,7 +483,7 @@ export async function storeStravaActivity(
  */
 export async function backfillActivities(
   userId: string
-): Promise<{ newCount: number; totalChecked: number; newActivities: Activity[] }> {
+): Promise<{ newCount: number; totalChecked: number; newActivities: Activity[]; storeErrors: number }> {
   const token = await getValidToken(userId);
   const profile = await prisma.userProfile.findUnique({ where: { userId } });
   const timezone = profile?.timezone || "Europe/Berlin";
@@ -414,6 +492,7 @@ export async function backfillActivities(
   let page = 1;
   let newCount = 0;
   let totalChecked = 0;
+  let storeErrors = 0;
   // Collected so callers can run zone/HR analysis on what actually arrived —
   // backfilled runs used to get no analysis until opened by hand.
   const newActivities: Activity[] = [];
@@ -439,6 +518,7 @@ export async function backfillActivities(
         }
       } catch (err) {
         // Skip duplicates or errors, continue with next
+        storeErrors++;
         console.error(`Failed to store activity ${activity.id}:`, err);
       }
     }
@@ -447,7 +527,7 @@ export async function backfillActivities(
     page++;
   }
 
-  return { newCount, totalChecked, newActivities };
+  return { newCount, totalChecked, newActivities, storeErrors };
 }
 
 /**
@@ -455,20 +535,27 @@ export async function backfillActivities(
  * overlap buffer for late-arriving/edited activities), and advance
  * stravaLastSyncAt. Used by the once-per-day auto-sync — cheap compared to
  * backfillActivities, which pages through the full 6-month window every call.
+ *
+ * The cursor only moves after a pass in which every activity was stored
+ * (`storeErrors === 0`). It used to move regardless, so an activity that
+ * failed to store fell behind the cursor and was never fetched again.
+ * Callers serialize passes with claimStravaSync/releaseStravaSync.
  */
 export async function syncRecentActivities(
   userId: string,
   opts: { lastSyncAt?: Date | null } = {}
-): Promise<{ newCount: number; totalChecked: number; newActivities: Activity[] }> {
+): Promise<{ newCount: number; totalChecked: number; newActivities: Activity[]; storeErrors: number }> {
+  // Taken before the first request: anything recorded while this pass runs
+  // is after the new cursor and gets picked up by the next one.
+  const passStartedAt = new Date();
   const token = await getValidToken(userId);
   const profile = await prisma.userProfile.findUnique({ where: { userId } });
   const timezone = profile?.timezone || "Europe/Berlin";
 
   const OVERLAP_MS = 60 * 60 * 1000; // 1 hour, absorbs clock skew / late edits
   const DEFAULT_LOOKBACK_MS = 30 * 24 * 60 * 60 * 1000; // first auto-sync: 30 days
-  // The caller may have already claimed the sync slot by writing
-  // stravaLastSyncAt (optimistic lock) — in that case it passes the
-  // pre-claim value here so we don't compute `since` from our own claim.
+  // The cursor as stored, unless the caller overrides it (kept for callers
+  // that want to re-scan from an earlier point).
   const lastSyncAt = opts.lastSyncAt !== undefined ? opts.lastSyncAt : profile?.stravaLastSyncAt;
   const since = lastSyncAt
     ? new Date(lastSyncAt.getTime() - OVERLAP_MS)
@@ -478,6 +565,7 @@ export async function syncRecentActivities(
   let page = 1;
   let newCount = 0;
   let totalChecked = 0;
+  let storeErrors = 0;
   const newActivities: Activity[] = [];
   const MAX_PAGES = 3; // safety cap; an incremental sync should rarely need more than one
 
@@ -499,6 +587,7 @@ export async function syncRecentActivities(
           newActivities.push(stored);
         }
       } catch (err) {
+        storeErrors++;
         console.error(`Failed to store activity ${activity.id}:`, err);
       }
     }
@@ -507,12 +596,18 @@ export async function syncRecentActivities(
     page++;
   }
 
-  await prisma.userProfile.update({
-    where: { userId },
-    data: { stravaLastSyncAt: new Date() },
-  });
+  if (storeErrors === 0) {
+    await prisma.userProfile.update({
+      where: { userId },
+      data: { stravaLastSyncAt: passStartedAt },
+    });
+  } else {
+    console.warn(
+      `[strava] sync for user ${userId}: ${storeErrors} of ${totalChecked} activities failed to store — cursor not advanced`
+    );
+  }
 
-  return { newCount, totalChecked, newActivities };
+  return { newCount, totalChecked, newActivities, storeErrors };
 }
 
 /**
@@ -699,7 +794,7 @@ export function getStravaAuthUrl(state: string): string {
  * Exchange an authorization code for tokens.
  */
 export async function exchangeStravaCode(code: string) {
-  const res = await fetch(`${STRAVA_OAUTH}/token`, {
+  const res = await fetchWithTimeout(`${STRAVA_OAUTH}/token`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -711,7 +806,7 @@ export async function exchangeStravaCode(code: string) {
   });
 
   if (!res.ok) {
-    throw new Error(`Strava code exchange failed: ${res.status}`);
+    throw new StravaHttpError(`Strava code exchange failed: ${res.status}`, res.status);
   }
 
   return res.json();

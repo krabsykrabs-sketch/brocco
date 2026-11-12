@@ -1,8 +1,11 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
+import { Sheet } from "@/app/components/sheet";
 import { useT } from "@/app/features-provider";
 import { emitToast } from "@/lib/toast";
+import { apiFetch } from "@/lib/use-api";
+import { activityTypeLabel } from "@/lib/format";
 import { emitDataChanged } from "@/lib/capture-context";
 import RpePills from "./rpe-pills";
 import { EDITABLE_ACTIVITY_TYPES } from "./activity-type-options";
@@ -43,14 +46,6 @@ export default function EditActivitySheet<T extends EditableActivity>({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
-    function onKey(e: KeyboardEvent) {
-      if (e.key === "Escape") onClose();
-    }
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, [onClose]);
-
   // The current type may be one we don't offer (an exotic Strava sport) —
   // keep it selectable so saving never silently changes it.
   const typeOptions = EDITABLE_ACTIVITY_TYPES.includes(activity.activityType)
@@ -78,7 +73,7 @@ export default function EditActivitySheet<T extends EditableActivity>({
     setSaving(true);
     setError(null);
     try {
-      const res = await fetch(`/api/activities/${activity.id}`, {
+      const res = await apiFetch(`/api/activities/${activity.id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(patch),
@@ -100,20 +95,8 @@ export default function EditActivitySheet<T extends EditableActivity>({
   }
 
   return (
-    <div className="fixed inset-0 z-[80] flex items-end md:items-center justify-center">
-      <div className="absolute inset-0 bg-ink/40" onClick={onClose} />
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-label={t("activity.editSession")}
-        className="relative w-full md:max-w-lg bg-paper border-2 border-ink rounded-t-2xl md:rounded-2xl md:shadow-[4px_4px_0_var(--color-shade)] max-h-[92vh] flex flex-col safe-bottom"
-      >
-        <div className="flex items-center justify-between px-4 pt-4 pb-2 flex-shrink-0">
-          <h2 className="text-sm font-extrabold text-ink">{t("activity.editSession")}</h2>
-          <button onClick={onClose} className="text-moss hover:text-ink text-xl leading-none" aria-label={t("common.close")}>&times;</button>
-        </div>
-
-        <div className="px-4 pb-4 overflow-y-auto space-y-3">
+    <Sheet title={t("activity.editSession")} onClose={onClose} busy={saving} size="lg">
+      <div className="pb-1 space-y-3">
           <div>
             <label className="label-xs block mb-1" htmlFor="act-name">{t("activity.nameLabel")}</label>
             <input id="act-name" value={name} onChange={(e) => setName(e.target.value)} maxLength={120} className="field" />
@@ -123,7 +106,7 @@ export default function EditActivitySheet<T extends EditableActivity>({
             <label className="label-xs block mb-1" htmlFor="act-type">{t("activity.typeLabel")}</label>
             <select id="act-type" value={type} onChange={(e) => setType(e.target.value)} className="field">
               {typeOptions.map((opt) => (
-                <option key={opt} value={opt}>{opt}</option>
+                <option key={opt} value={opt}>{activityTypeLabel(opt, t)}</option>
               ))}
             </select>
           </div>
@@ -162,7 +145,7 @@ export default function EditActivitySheet<T extends EditableActivity>({
             <div className="flex items-center justify-between mb-1">
               <span className="label-xs">{t("activity.rpeLabel")}</span>
               {rpe != null && (
-                <button type="button" onClick={() => setRpe(null)} className="text-[11px] text-sage font-bold underline">
+                <button type="button" onClick={() => setRpe(null)} className="tap-target text-[11px] text-sage font-bold underline">
                   {t("activity.rpeClear")}
                 </button>
               )}
@@ -183,16 +166,15 @@ export default function EditActivitySheet<T extends EditableActivity>({
             />
           </div>
 
-          {error && <p className="text-xs text-clay font-semibold">{error}</p>}
+          {error && <p role="alert" className="text-xs text-clay font-semibold">{error}</p>}
 
           <div className="flex gap-2 pt-1">
-            <button onClick={onClose} className="btn-quiet px-4 py-2.5 text-sm">{t("common.cancel")}</button>
+            <button onClick={onClose} disabled={saving} className="btn-quiet px-4 py-2.5 text-sm">{t("common.cancel")}</button>
             <button onClick={handleSave} disabled={saving || !name.trim()} className="btn-brocco flex-1 py-2.5 text-sm">
               {saving ? t("common.saving") : t("common.save")}
             </button>
           </div>
-        </div>
       </div>
-    </div>
+    </Sheet>
   );
 }

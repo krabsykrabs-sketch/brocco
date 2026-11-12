@@ -3,8 +3,9 @@
 import { useEffect, useRef } from "react";
 import { usePathname } from "next/navigation";
 import { emitToast } from "@/lib/toast";
+import { apiFetch } from "@/lib/use-api";
 import { useDataChanged } from "@/lib/capture-context";
-import { useFeatures } from "./features-provider";
+import { useFeatures, useT } from "./features-provider";
 
 /**
  * In-app reminder surfacing: while the app is open, events with a reminder
@@ -27,7 +28,7 @@ interface Occurrence {
   reminderMinutes: number | null;
 }
 
-const HIDDEN_ON = ["/login", "/signup", "/legal"];
+const HIDDEN_ON = ["/login", "/signup", "/legal", "/forgot-password", "/reset-password"];
 const STORAGE_KEY = "brocco_fired_reminders";
 const REFETCH_MS = 5 * 60 * 1000;
 const CHECK_MS = 30 * 1000;
@@ -68,6 +69,12 @@ export function ReminderWatcher() {
   const pathname = usePathname();
   const features = useFeatures();
   const eventsRef = useRef<Occurrence[]>([]);
+  // The interval below outlives language changes; it reads the translator from here.
+  const t = useT();
+  const tRef = useRef(t);
+  useEffect(() => {
+    tRef.current = t;
+  }, [t]);
   // Reminders come from calendar events — off when the calendar feature is off
   const enabled = features.calendar && !HIDDEN_ON.some((p) => pathname.startsWith(p));
 
@@ -79,7 +86,7 @@ export function ReminderWatcher() {
     async function fetchToday() {
       try {
         const today = localNowString().slice(0, 10);
-        const res = await fetch(`/api/events?from=${today}&to=${today}`);
+        const res = await apiFetch(`/api/events?from=${today}&to=${today}`);
         if (!res.ok || cancelled) return;
         const data = await res.json();
         eventsRef.current = (data.events || []) as Occurrence[];
@@ -91,13 +98,12 @@ export function ReminderWatcher() {
     fetchToday();
     const interval = setInterval(fetchToday, REFETCH_MS);
     return () => { cancelled = true; clearInterval(interval); };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [enabled]);
 
   useDataChanged(["calendar"], () => {
     if (!enabled) return;
     const today = localNowString().slice(0, 10);
-    fetch(`/api/events?from=${today}&to=${today}`)
+    apiFetch(`/api/events?from=${today}&to=${today}`)
       .then((r) => (r.ok ? r.json() : null))
       .then((d) => { if (d) eventsRef.current = d.events || []; })
       .catch(() => {});
@@ -116,7 +122,13 @@ export function ReminderWatcher() {
         if (now >= remindAt && now < e.start) {
           const startTime = e.start.slice(11, 16);
           const minsLeft = Math.max(1, Math.round((new Date(`${e.start}:00`).getTime() - Date.now()) / 60000));
-          emitToast({ text: `⏰ ${e.title} at ${startTime} (in ${minsLeft} min)`, kind: "info" });
+          emitToast({
+            text: tRef.current("reminder.toast")
+              .replace("{title}", e.title)
+              .replace("{time}", startTime)
+              .replace("{n}", String(minsLeft)),
+            kind: "info",
+          });
           markFired(e.occurrenceKey, e.date);
         }
       }

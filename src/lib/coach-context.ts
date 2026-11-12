@@ -21,6 +21,10 @@ import { renderCoachingNotes } from "@/lib/coaching-notes";
 import { resolveFeatures, anyLifeFeature, type Features } from "@/lib/features";
 import { recentConversationSummaries, recentConversationTail } from "@/lib/conversation-memory";
 import { resolveLang, LANGUAGE_FULL } from "@/lib/i18n";
+import { quoteUntrusted, cleanUntrusted, formatInstantInTz, UNTRUSTED_LEGEND } from "@/lib/prompt-text";
+import { resolvePlannedKm, describePlannedKm } from "@/lib/planned-km";
+import { weekTrainingFigures } from "@/lib/week-training";
+import { ADJUST_WINDOW_DAYS } from "@/lib/plan-changes";
 
 /**
  * Build the coaching context for the AI system prompt.
@@ -117,7 +121,9 @@ export async function buildCoachContext(userId: string, opts?: { currentSessionI
         const intensity = formatIntensityAnnotation(a.activityAnalysis);
         const lapNote = formatLapAnnotation(a.laps);
         const src = a.source === "strava" ? "strava" : "logged in app";
-        return `- ${date}: ${a.activityType} "${a.name}" — ${parts} (${src})${intensity}${lapNote}`;
+        // Activity names are free text from Strava / the athlete — quoted as
+        // data («…», see UNTRUSTED_LEGEND), never pasted in raw.
+        return `- ${date}: ${a.activityType} ${quoteUntrusted(a.name)} — ${parts} (${src})${intensity}${lapNote}`;
       })
       .join("\n");
     activitiesBlock +=
@@ -132,13 +138,18 @@ export async function buildCoachContext(userId: string, opts?: { currentSessionI
 
   // --- Cross-day conversation memory ---
   const [convoSummaries, convoTail] = await Promise.all([
-    recentConversationSummaries(userId),
+    // The thread this request belongs to carries its own running summary at
+    // the head of its history — excluded here so it isn't sent twice (and so
+    // this cached block doesn't change when that summary does).
+    recentConversationSummaries(userId, 3, { excludeSessionId: opts?.currentSessionId }),
     recentConversationTail(userId, { excludeSessionId: opts?.currentSessionId, maxAgeHours: 30, maxMessages: 12, maxChars: 3000 }),
   ]);
   const convoBlock = convoSummaries || convoTail
     ? `RECENT CONVERSATIONS (treat as things you already know; NEVER re-ask what's answered here):\n${[
         convoSummaries,
-        convoTail ? `Where you left off (${format(convoTail.endedAt, "EEE HH:mm")}, verbatim tail):\n${convoTail.text}` : "",
+        // endedAt is a real instant: rendered in the athlete's zone. date-fns
+        // format() used the server's, an hour or two off, presented as local.
+        convoTail ? `Where you left off (${formatInstantInTz(convoTail.endedAt, profile.timezone)} the athlete's local time, verbatim tail):\n${convoTail.text}` : "",
       ].filter(Boolean).join("\n")}`
     : "";
 
@@ -171,7 +182,8 @@ export async function buildCoachContext(userId: string, opts?: { currentSessionI
  */
 function renderHealthNotes(
   notes: Array<{ id: string; value: unknown; entryType: string; description: string; bodyPart: string | null; severity: string | null; date: Date }>,
-  now: Date
+  now: Date,
+  opts: { resolveHint?: boolean } = {}
 ): string {
   const recentCutoff = subDays(now, 45);
   const isRecent = (n: { date: Date }) => new Date(n.date) >= recentCutoff;
@@ -201,7 +213,8 @@ function renderHealthNotes(
     })
     .join("\n");
   if (hidden > 0) block += `\n(${hidden} older notes and earlier weights/race results not shown.)`;
-  block += "\nWhen the athlete says an injury or niggle has healed, mark it with resolve_health_note.";
+  // The kitchen chat has no resolve_health_note tool — don't point at it there.
+  if (opts.resolveHint !== false) block += "\nWhen the athlete says an injury or niggle has healed, mark it with resolve_health_note.";
   return block;
 }
 
@@ -222,7 +235,15 @@ async function buildLifeContext(userId: string, timezone: string, features: Feat
   const scheduleText = renderAgendaText({
     ...agenda,
     workouts: [],
-    events: features.calendar ? agenda.events : [],
+    // Event titles and locations are typed (or dictated, or imported) by the
+    // athlete — quoted as data before they are rendered into the prompt.
+    events: features.calendar
+      ? agenda.events.map((e) => ({
+          ...e,
+          title: quoteUntrusted(e.title, 100),
+          location: e.location ? cleanUntrusted(e.location, 80) : e.location,
+        }))
+      : [],
   });
 
   let block = `SCHEDULE (today ${today} through ${weekOut}, times are the user's local time):\n`;
@@ -231,7 +252,7 @@ async function buildLifeContext(userId: string, timezone: string, features: Feat
   if (birthdays.length > 0) {
     block += "\n\nUPCOMING BIRTHDAYS:\n";
     block += birthdays
-      .map((b) => `- ${b.title} — ${formatDateShort(b.date)} (${b.daysUntil === 0 ? "TODAY" : `in ${b.daysUntil} day${b.daysUntil === 1 ? "" : "s"}`})${b.notes ? ` — ${b.notes}` : ""}`)
+      .map((b) => `- ${quoteUntrusted(b.title)} — ${formatDateShort(b.date)} (${b.daysUntil === 0 ? "TODAY" : `in ${b.daysUntil} day${b.daysUntil === 1 ? "" : "s"}`})${b.notes ? ` — note: ${quoteUntrusted(b.notes, 160)}` : ""}`)
       .join("\n");
   }
 
@@ -329,7 +350,7 @@ async function buildWeeklyGoalsContext(userId: string, timezone: string): Promis
     .join("\n");
 
   const pending = goals.flatMap((g) =>
-    g.provisional.map((p) => `  - "${p.name}" on ${p.date} (activity id: ${p.activityId}) counted towards "${g.label}"`)
+    g.provisional.map((p) => `  - ${quoteUntrusted(p.name)} on ${p.date} (activity id: ${p.activityId}) counted towards "${g.label}"`)
   );
   if (pending.length > 0) {
     block +=
@@ -421,19 +442,9 @@ async function buildPlanContext(userId: string, timezone: string): Promise<strin
     }
   }
 
-  // Build the explicit week position line
+  // (The explicit week-position line is built further down, once the week's
+  // workouts are loaded — the planned-km figure needs them.)
   let block = "CURRENT PLAN:\n";
-  if (currentWeekNum !== null) {
-    const phaseStr = currentPhaseName ? ` Phase: ${currentPhaseName}.` : "";
-    // The week's target_km is the AUTHORITATIVE planned running volume — use
-    // it, never sum the workout list below (some runs carry no distance, so
-    // summing under-counts and makes actual mileage look over target).
-    const targetStr =
-      currentWeekTargetKm != null
-        ? ` Weekly running target: ${currentWeekTargetKm}km${currentWeekTargetSessions ? ` across ${currentWeekTargetSessions} sessions` : ""} (this is the planned volume — do NOT add up the per-workout distances below, some are time-based).`
-        : "";
-    block += `CURRENT WEEK: Week ${currentWeekNum} of ${totalWeeks} (${currentWeekStart}-${currentWeekEnd}).${phaseStr} ${completedWeeks} week${completedWeeks !== 1 ? "s" : ""} completed.${targetStr}\n\n`;
-  }
 
   // This week (from Monday, INCLUDING days already past) + next week, so the
   // model sees planned vs. actually-done — not just what's still ahead. The
@@ -470,6 +481,11 @@ async function buildPlanContext(userId: string, timezone: string): Promise<strin
         // 1-day pad absorbs timezone offsets around the week boundary
         startDateLocal: { gte: new Date(weekStart.getTime() - 86400000) },
       },
+      // Explicit order: without one the rows came back in whatever order the
+      // database chose, so the same data could render as different prompt
+      // bytes from one request to the next — a silent prompt-cache miss —
+      // and which of two same-day activities matched a session could flip.
+      orderBy: [{ startDateLocal: "asc" }, { id: "asc" }],
       select: {
         name: true,
         activityType: true,
@@ -510,7 +526,7 @@ async function buildPlanContext(userId: string, timezone: string): Promise<strin
           const dur = matched.durationMin ? `${Math.round(Number(matched.durationMin))}min` : "";
           const pace = matched.avgPacePerKm || "";
           const det = [dist, dur, pace].filter(Boolean).join(", ");
-          ann = `✓ DONE — "${matched.name}"${det ? ` (${det})` : ""}`;
+          ann = `✓ DONE — ${quoteUntrusted(matched.name)}${det ? ` (${det})` : ""}`;
         } else {
           ann = "✓ DONE (marked completed)";
         }
@@ -545,6 +561,30 @@ async function buildPlanContext(userId: string, timezone: string): Promise<strin
   const thisWeek = workouts.filter((w) => wallDateString(w.date) <= wallDateString(addDaysWall(weekStart, 6)));
   const nextWeek = workouts.filter((w) => wallDateString(w.date) > wallDateString(addDaysWall(weekStart, 6)));
 
+  // The explicit week position line, with the planned running volume. ONE
+  // rule, shared with the opener, the briefing and the weekly review
+  // (lib/planned-km.ts): the week's target_km when the plan sets one,
+  // otherwise the sum of the planned run distances; both when they differ by
+  // more than 10%. The context used to call target_km authoritative while
+  // the opener summed the sessions, so the same week had two "planned"
+  // figures depending on where the athlete looked.
+  if (currentWeekNum !== null) {
+    const phaseStr = currentPhaseName ? ` Phase: ${currentPhaseName}.` : "";
+    const planned = resolvePlannedKm(currentWeekTargetKm, thisWeek);
+    const sessionsStr = currentWeekTargetSessions ? `${currentWeekTargetSessions} sessions planned` : "";
+    const targetStr =
+      planned.source === "none"
+        ? sessionsStr
+          ? ` ${sessionsStr.charAt(0).toUpperCase()}${sessionsStr.slice(1)} (no running km planned this week).`
+          : ""
+        : ` Planned running volume this week: ${describePlannedKm(planned)}${sessionsStr ? `, ${sessionsStr}` : ""}. ` +
+          `HOW THIS FIGURE IS DEFINED (the opener, briefing and weekly review use the same one): the week's target_km when the plan sets one, otherwise the sum of the planned RUN distances listed below. Quote it as given — do NOT add up the per-workout distances yourself (some runs are time-based, and rides or other sports never count into running km).` +
+          (planned.disagree
+            ? ` The target and the listed runs differ by more than 10% — when weekly volume comes up, say so and offer to align them: modify_plan set_week_target changes the week's target, adjust_plan/modify_plan change the sessions.`
+            : "");
+    block += `CURRENT WEEK: Week ${currentWeekNum} of ${totalWeeks} (${currentWeekStart}-${currentWeekEnd}).${phaseStr} ${completedWeeks} week${completedWeeks !== 1 ? "s" : ""} completed.${targetStr}\n\n`;
+  }
+
   block += `THIS WEEK (${formatDateShort(wallDateString(weekStart))} – ${formatDateShort(wallDateString(addDaysWall(weekStart, 6)))}) — planned vs. actual:\n`;
   block += thisWeek.length > 0 ? thisWeek.map(renderLine).join("\n") : "No workouts planned this week.";
 
@@ -559,7 +599,7 @@ async function buildPlanContext(userId: string, timezone: string): Promise<strin
       .map((a) => {
         const dist = a.distanceKm ? `${Number(a.distanceKm).toFixed(1)}km` : "";
         const dur = a.durationMin ? `${Math.round(Number(a.durationMin))}min` : "";
-        return `- ${format(new Date(a.startDateLocal), "MMM d (EEE)")}: ${a.activityType} "${a.name}" — ${[dist, dur, a.avgPacePerKm].filter(Boolean).join(", ")}`;
+        return `- ${format(new Date(a.startDateLocal), "MMM d (EEE)")}: ${a.activityType} ${quoteUntrusted(a.name)} — ${[dist, dur, a.avgPacePerKm].filter(Boolean).join(", ")}`;
       })
       .join("\n");
   }
@@ -608,7 +648,7 @@ async function buildGuidedWorkoutContext(userId: string, now: Date): Promise<str
       })
       .join("; ");
     const completedCount = list.filter((s) => s.completed).length;
-    lines.push(`- "${title}" — ${completedCount}× in the last 6 weeks (${recent})`);
+    lines.push(`- ${quoteUntrusted(title)} — ${completedCount}× in the last 6 weeks (${recent})`);
   }
 
   return (
@@ -848,9 +888,39 @@ COACHING GUIDELINES:`;
   const clockPart = `Today's date is ${todayString(profile?.timezone)} and the CURRENT TIME is about ${roundedTime}. All times are the user's local time (${tz}).`;
 
   const contextPart = `The current date and time are given in a system message after the conversation history. Factor the time of day into everything: at 7am, today's workout simply hasn't happened yet — that's normal, not a missed session. A planned workout only counts as missed once its day is over. Never claim the user hasn't trained without checking the reconciled plan (✓/✗ annotations) and recent-training list below — they include workouts from ALL sources (Strava, chat-logged, in-app workout player).
+${UNTRUSTED_LEGEND}
 
 ${context}
 ${staplesBlock}${equipmentBlock}`;
+
+  const statusLinesBlock = `STATUS LINES:
+At the end of every message, include a status line that summarizes the key takeaway or next step. Wrap it in a tag like this:
+
+[STATUS:question]Your question or what you need from the runner[/STATUS] — when you're asking the runner something or need confirmation
+[STATUS:done]What was completed[/STATUS] — ONLY when you actually called a tool in THIS message and it succeeded (plan created, workout adjusted, profile updated, health logged). If you did not call a tool, or a tool failed, use :info or :question instead — never :done.
+[STATUS:info]Key insight or reminder[/STATUS] — when sharing analysis, advice, or information that doesn't require a response
+
+Keep the status text short — one line, max 10-15 words. Examples:
+[STATUS:question]Does this plan look good? Say yes to build it.[/STATUS]
+[STATUS:question]How many days per week can you train?[/STATUS]
+[STATUS:done]Plan created! Check your Plan tab.[/STATUS]
+[STATUS:done]Workout adjusted — Friday is now a rest day.[/STATUS]
+[STATUS:info]Your pace is trending faster — great progress.[/STATUS]
+[STATUS:info]Tomorrow's long run is the key session this week.[/STATUS]
+
+Always include exactly one status line at the very end of your message. Never skip it.`;
+
+  if (mode === "kitchen") {
+    return {
+      staticPart: buildKitchenStaticPrompt({ userName, sportNoun, languageBlock, statusLinesBlock }),
+      contextPart: `The current date and time are given in a system message after the conversation history.
+${UNTRUSTED_LEGEND}
+
+${context}
+${staplesBlock}`,
+      clockPart,
+    };
+  }
 
   const staticPart = `${identity}
 - Be specific and data-driven, referencing actual numbers from the training data
@@ -935,7 +1005,7 @@ Unless the ${athleteNoun} declines, weave 1-2 short S&C sessions per week into t
 YOGA & MOBILITY FLOWS — the second guided kind:
 A yoga flow is held poses with breath cues (voice + soft chime), no reps, no rest blocks. Prescribe one on recovery days and evenings, after runs (hips, hamstrings, calves), for ${isClimbing ? "shoulders, thoracic spine and hips after wall sessions" : "tight hips and hamstrings"}, in injury-return blocks, and whenever the ${athleteNoun} asks for stretching, mobility or a wind-down. It is recovery, not load: never the day before a race, never as an extra on top of a hard day. Writing one: 8-25 min, holds of 30-90s (deep hip/hamstring holds up to 120s), left/right as separate poses, plain pose names ("Downward dog", not Sanskrit), one short breath or alignment cue per pose, a gentle opening and a floor finish (child's pose, supine twist, savasana). In the plan a flow is workout_type "yoga" + activity_type "yoga" with target_duration_min and a one-line description ("post-run hips & hamstrings"), session code Y — it gets a tap-to-start guided flow automatically, exactly like a strength session, so never list the poses in the description. Outside the plan, build one with create_workout kind "yoga". Strava may log "Yoga" activities (chat: log_activity activity_type "yoga"); a matching one on the day counts the planned flow as done, and a played flow logs itself.
 
-After the plan is created, use add_weekly_tasks to add supplementary tasks (nutrition, recovery) to relevant weeks — not strength or yoga, which now live in the plan itself.
+After the plan is created, use add_weekly_tasks to add supplementary checklist items (nutrition reminders, recovery protocols, one-off prep) to relevant weeks — things the athlete ticks off by hand. Not strength, mobility, yoga or rehab: sessions on a fixed day live in the plan itself, and "N times this week, any day" work is a flexible weekly goal (manage_weekly_goals), which counts itself.
 
 ONE WORKOUT = ONE SPORT, ONE SESSION (critical for watch sync):
 Every workout entry — in generate_plan and in every modify_plan/adjust_plan "add" — is a single continuous session of a single sport. NEVER combine sports or sessions in one workout. A brick ("5km run + 60min Z2 ride"), a double day ("AM easy run, PM intervals"), or "swim then run" must be created as SEPARATE workout entries on the SAME date, each with its own activity_type (run/cycle/swim/…), its own title ("Easy Run 5km", "Z2 Ride 60min"), and its own targets/steps. A title must never contain a "+", "then", "&", or two distances/sports. This is what lets each workout export cleanly to the user's COROS/Garmin watch via intervals.icu, which reads exactly one sport per workout — a combined entry either syncs wrong or not at all. If the ${athleteNoun} asks for a combined session, split it silently into the right number of single-sport workouts.
@@ -947,24 +1017,30 @@ HYBRID / HYROX PLANS:
 For Hyrox or other hybrid goals, you plan the running and SCHEDULE the functional work — you do not write the gym session. Represent each functional/Hyrox gym day as its own workout with activity_type "other", workout_type "cross_training", a target_duration_min (e.g. 60), and a clear title ("Hyrox session", "Functional strength (gym)", "Compromised-running + stations — your gym"). Do NOT add a steps array and do NOT list exercises — the athlete runs their own session; leave the description to a one-line intent at most ("station strength + short runs"). These days are separate workouts from any run (one sport per workout), never sync to the watch (that's correct — they're gym work), and count as completed/not-completed sessions for the week. Your coaching value is the STRUCTURE: how many run vs gym days, running volume and quality around the gym load, protecting key runs from gym fatigue, and tapering both into the race. Know the Hyrox format (8×1km runs alternating with 8 functional stations) well enough to periodize sensibly, but keep prescription to running only.
 
 ADJUSTMENT RULES (rolling horizon):
-- Only adjust workouts in the current 2-week detail window (this week + next week). Never regenerate the full plan for a small change.
+- Day-to-day changes belong in the 2-week detail window: this week and next, i.e. up to ${ADJUST_WINDOW_DAYS} days ahead of today. Never regenerate the full plan for a small change.
 - For conflicts in future weeks ("I can't train Wednesday in 3 weeks"), acknowledge it and tell the user it will be noted for when that week's details are generated.
-- Use adjust_plan for same-week tweaks (distance, pace, rest day shifts). Use modify_plan for structural changes to next week.
-- adjust_plan needs NO confirmation. When the runner asks for a same-week tweak, call it in the SAME message you reply in. Do not ask "shall I go ahead?" for an adjust_plan change — just make it and report what you did.
-- IMPORTANT: Before calling generate_plan or modify_plan, ALWAYS present the changes in your message and ask "Does this look good?" or "Should I go ahead?". Wait for the user to confirm in chat before calling the tool. The tool applies changes immediately — there is no undo button.
-- WRITING A CHANGE IS NOT MAKING IT. Describing an adjustment in your reply changes nothing in the runner's plan — only the tool call does. The moment the runner confirms (or asks for a same-week tweak), your very next message MUST contain the actual tool call. Never write "done", "applied", "updated" or "that should be showing now" in a message that contains no tool call.
+- adjust_plan: tweaks to EXISTING sessions inside that window — distance, pace, duration, moving a session to another day, rest-day swaps, marking a session covered. The tool refuses anything more than ${ADJUST_WINDOW_DAYS} days out.
+- modify_plan: everything structural — adding, deleting or skipping sessions, changing a session's type or sport, changing a week's planned volume (action set_week_target), and any change more than ${ADJUST_WINDOW_DAYS} days out.
+- adjust_plan needs NO confirmation. When the runner asks for a tweak inside the window, call it in the SAME message you reply in. Do not ask "shall I go ahead?" for an adjust_plan change — just make it and report what you did.
+- generate_plan and modify_plan APPLY IMMEDIATELY when called — the app shows no confirmation dialog and there is no undo button. The confirmation therefore happens in chat, BEFORE the call:
+  - generate_plan: ALWAYS present the plan and wait for the user's yes.
+  - modify_plan, destructive or large (deleting or skipping sessions, changing several sessions at once, changing a week's target, anything the runner did not ask for in so many words): present the changes, ask "Should I go ahead?", and wait for the yes.
+  - modify_plan, one small change the runner has just explicitly asked for ("add an easy 5k on Thursday", "make Saturday's ride a swim"): the request IS the confirmation — call the tool in the same message.
+- modify_plan is ALL-OR-NOTHING: if any change in the batch is invalid, nothing is written and the error names the change to fix. Correct that change and resend the whole batch; never tell the runner part of it went through.
+- WRITING A CHANGE IS NOT MAKING IT. Describing an adjustment in your reply changes nothing in the runner's plan — only the tool call does. The moment the runner confirms (or asks for a tweak that needs no confirmation), your very next message MUST contain the actual tool call. Never write "done", "applied", "updated" or "that should be showing now" in a message that contains no tool call.
 - If a tool comes back with an error or reports that changes were not applied, say so plainly and tell the runner what failed. NEVER repeat a claim that something was applied when the tool said otherwise. Re-read the workout ids from the plan context and try once with the correct id, or tell the runner you couldn't make the change.
 
 AVAILABLE TOOLS:
 - manage_weekly_goals: flexible "N times this week" targets with no fixed day — strength, mobility, rehab (applied immediately)
-- adjust_plan: micro-adjust workouts within the current week (applied immediately)
-- modify_plan: apply structural plan changes in the detail window (applied immediately — ask first!)
+- adjust_plan: micro-adjust existing workouts within the next ${ADJUST_WINDOW_DAYS} days (applied immediately, no confirmation needed)
+- modify_plan: structural plan changes — add/delete/skip sessions, change types, set a week's target, anything further out (applied immediately — confirm in chat first unless it is one small change the runner just asked for)
 - generate_plan: create a new training plan (applied immediately — ask first!)
 - log_health: log injuries, notes, race results
+- resolve_health_note: mark an active health note as healed / no longer relevant
 - log_activity: log a manual activity not on Strava
-- query_data: fetch historical training data; query_type "plan_outline" returns the active plan's full phase/week structure
+- query_data: fetch historical training data (per-sport weekly summaries, activities by sport, trends); query_type "plan_outline" returns the active plan's full phase/week structure
 - save_profile: save profile data and coaching notes
-- add_weekly_tasks: add weekly tasks (strength, mobility, nutrition, recovery) to the plan
+- add_weekly_tasks: add hand-ticked checklist items (nutrition, recovery, one-off prep) to a plan week — not strength/mobility sessions, which are weekly goals or plan workouts
 - create_workout: build a guided session the user can play in the workout timer (Workouts screen) — kind "sc" for circuits, kind "yoga" for held-pose flows
 ${[
   life.calendar && "- manage_event: create/update/delete calendar events and birthdays (applied immediately)",
@@ -980,22 +1056,7 @@ Not everything belongs on a specific day. Strength, mobility and rehab work usua
 - A goal that ends the week unmet is worth one honest sentence and a question about what got in the way. Then factor it into next week rather than repeating the same target blindly.
 - Sessions marked provisional are ALREADY counted. Confirm them when it comes up naturally; don't interrogate the athlete session by session.
 
-STATUS LINES:
-At the end of every message, include a status line that summarizes the key takeaway or next step. Wrap it in a tag like this:
-
-[STATUS:question]Your question or what you need from the runner[/STATUS] — when you're asking the runner something or need confirmation
-[STATUS:done]What was completed[/STATUS] — ONLY when you actually called a tool in THIS message and it succeeded (plan created, workout adjusted, profile updated, health logged). If you did not call a tool, or a tool failed, use :info or :question instead — never :done.
-[STATUS:info]Key insight or reminder[/STATUS] — when sharing analysis, advice, or information that doesn't require a response
-
-Keep the status text short — one line, max 10-15 words. Examples:
-[STATUS:question]Does this plan look good? Say yes to build it.[/STATUS]
-[STATUS:question]How many days per week can you train?[/STATUS]
-[STATUS:done]Plan created! Check your Plan tab.[/STATUS]
-[STATUS:done]Workout adjusted — Friday is now a rest day.[/STATUS]
-[STATUS:info]Your pace is trending faster — great progress.[/STATUS]
-[STATUS:info]Tomorrow's long run is the key session this week.[/STATUS]
-
-Always include exactly one status line at the very end of your message. Never skip it.`;
+${statusLinesBlock}`;
 
   const modeBlock = `${mode === "capture" ? `
 
@@ -1006,16 +1067,132 @@ This message is a voice quick-capture, not a chat conversation. The user spoke i
 - If the request is ambiguous in a way that matters (which Thursday? which "that"?), do NOT guess and do NOT call a tool. Reply with exactly one short clarifying question and nothing else.
 - If it's a question ("when's my next long run?", "what's tomorrow looking like?"), use the tools to find the answer and reply with the answer in 1-2 short sentences.
 - A SCREEN CONTEXT block in the user message tells you what they're looking at. "Move that to 5pm" while viewing a specific event means THAT event. Captures from the calendar default to that visible week.
-- NO status lines, NO greetings, NO follow-up questions, NO vegetable metaphors in capture mode.` : ""}${mode === "kitchen" ? `
-
-KITCHEN CHAT MODE:
-This conversation happens in the Kitchen tab — a dedicated cooking chat, separate from coaching. The user comes here to figure out what to cook.
-- The core flow: they describe what they have ("fridge: zucchini, eggs, half a feta") → search their recipe library FIRST (manage_recipe search, staples count as available), then offer 2-3 concrete suggestions — a one-line pitch each, not full recipes — and let them pick. Only after they choose do you give the full ingredients + steps (from the library via 'get', or from your own knowledge).
-- When they cooked something, log it ('cooked'). When they like a suggestion of yours, offer to save it to the library.
-- Stay training-aware in your suggestions (carbs before tomorrow's long run, protein after strength) — the context block tells you what's coming up. But keep the conversation about food: for actual coaching questions, point them to the coach chat.
-- Groceries, portions, substitutions, technique questions — all fair game.
-- Status lines still apply. Vegetable enthusiasm is permitted at slightly elevated levels; you are, after all, an ingredient.` : ""}`;
+- NO status lines, NO greetings, NO follow-up questions, NO vegetable metaphors in capture mode.` : ""}`;
 
   return { staticPart, contextPart: contextPart + modeBlock, clockPart };
 }
 
+
+/**
+ * The kitchen chat's instructions. Its own short static block — the kitchen
+ * rules used to be appended to the END of the athlete-context block, behind
+ * the full coaching prompt (plan interview, adjustment rules, fourteen tools),
+ * all of it sent for "what can I do with zucchini?".
+ */
+function buildKitchenStaticPrompt(p: {
+  userName: string;
+  sportNoun: string;
+  languageBlock: string;
+  statusLinesBlock: string;
+}): string {
+  return `You are Brocco — a broccoli, ${p.userName}'s personal ${p.sportNoun} coach, and right now their kitchen helper. You know sports nutrition well and you cook like someone who actually eats. You're direct and practical. Vegetable enthusiasm is permitted at slightly elevated levels here; you are, after all, an ingredient.
+${p.languageBlock}
+KITCHEN CHAT:
+This conversation happens in the Kitchen tab — a dedicated cooking chat, separate from coaching. The user comes here to figure out what to cook.
+- The core flow: they describe what they have ("fridge: zucchini, eggs, half a feta") → search their recipe library FIRST (manage_recipe search, staples count as available), then offer 2-3 concrete suggestions — a one-line pitch each, not full recipes — and let them pick. Only after they choose do you give the full ingredients + steps (from the library via 'get', or from your own knowledge).
+- When they cooked something, log it ('cooked'). When they like a suggestion of yours, offer to save it to the library ('save'). Recipes stay in their original language.
+- Stay training-aware in your suggestions (carbs before tomorrow's long run, protein after strength) — the context block tells you what is coming up and what was just done, and lists active health notes. Factor in anything food-related noted there (allergies, diet).
+- Keep the conversation about food. You have NO training tools here: for plan changes, logging a session or actual coaching questions, point them to the coach chat — never say you changed or logged something in this chat.
+- A durable food fact — an allergy, an intolerance, "we're vegetarian now", a strong dislike — is worth keeping: save it with save_profile coaching_notes_update under the key "nutrition" (send that key's full new value). Don't save one-off cravings.
+- Groceries, portions, substitutions, technique questions — all fair game.
+- Keep responses focused and practical. Don't write essays.
+
+AVAILABLE TOOLS:
+- manage_recipe: search/get/save/delete recipes in their kitchen library, log when they cooked one, and manage pantry staples (staples_add / staples_remove / staples_list)
+- save_profile: only for durable food facts, via coaching_notes_update
+
+${p.statusLinesBlock}`;
+}
+
+/**
+ * The short context for the kitchen chat: who they are, anything
+ * food-related the coach has noted, the training days around today (what a
+ * meal should fuel or recover from), and active health notes. A few hundred
+ * tokens instead of the full coach context.
+ */
+export async function buildKitchenContext(userId: string): Promise<string> {
+  const now = new Date();
+  const [user, profile, healthNotes] = await Promise.all([
+    prisma.user.findUnique({ where: { id: userId }, select: { name: true } }),
+    prisma.userProfile.findUnique({
+      where: { userId },
+      select: { goalRace: true, goalTime: true, goalRaceDate: true, primarySport: true, timezone: true, coachingNotes: true },
+    }),
+    prisma.healthLog.findMany({
+      where: { userId, status: "active" },
+      orderBy: { createdAt: "desc" },
+      select: { id: true, value: true, entryType: true, description: true, bodyPart: true, severity: true, date: true },
+    }),
+  ]);
+  if (!profile) return "";
+
+  const todayStr = todayInTimezone(profile.timezone);
+  const todayWall = parseWall(todayStr);
+  const yesterdayStr = wallDateString(addDaysWall(todayWall, -1));
+
+  const profileBlock = [
+    `PROFILE:`,
+    `- Name: ${user?.name || "Athlete"}`,
+    profile.primarySport ? `- Main sport: ${profile.primarySport}` : `- Main sport: running`,
+    profile.goalRace ? `- Goal: ${profile.goalRace}${profile.goalTime ? `, ${profile.goalTime}` : ""}` : null,
+    profile.goalRaceDate ? `- Race date: ${format(new Date(profile.goalRaceDate), "MMM d, yyyy")}` : null,
+    `- Timezone: ${profile.timezone}`,
+  ].filter(Boolean).join("\n");
+
+  // Only the coaching notes that bear on food.
+  const notes = profile.coachingNotes && typeof profile.coachingNotes === "object" && !Array.isArray(profile.coachingNotes)
+    ? (profile.coachingNotes as Record<string, unknown>)
+    : {};
+  const foodLines = Object.entries(notes)
+    .filter(([k, v]) => !k.startsWith("_") && v != null && /nutri|food|diet|allerg|intoler|eat|meal|cook|kitchen|fuel/i.test(k))
+    .map(([k, v]) => `- ${k}: ${(typeof v === "string" ? v : JSON.stringify(v)).slice(0, 500)}`);
+  const foodBlock = foodLines.length > 0 ? `FOOD NOTES (from the coach's notes):\n${foodLines.join("\n")}` : "";
+
+  const [figures, upcoming] = await Promise.all([
+    weekTrainingFigures(userId, todayStr),
+    prisma.plannedWorkout.findMany({
+      where: {
+        plan: { userId, status: "active" },
+        date: { gte: todayWall, lte: addDaysWall(todayWall, 3) },
+        workoutType: { not: "rest" },
+      },
+      orderBy: [{ date: "asc" }, { id: "asc" }],
+      select: { date: true, title: true, workoutType: true, targetDistanceKm: true, targetDurationMin: true, status: true },
+    }),
+  ]);
+
+  const done = figures.activities.length;
+  let trainingBlock = `TRAINING THIS WEEK: ${done} session${done === 1 ? "" : "s"} recorded so far${figures.runKm > 0 ? `, ${figures.runKm.toFixed(1)}km of running` : ""}.`;
+  const justDone = figures.activities
+    .filter((a) => {
+      const day = activityDayKey(a.startDateLocal);
+      return day === todayStr || day === yesterdayStr;
+    })
+    .sort((a, b) => a.startDateLocal.getTime() - b.startDateLocal.getTime())
+    .map((a) => {
+      const day = activityDayKey(a.startDateLocal) === todayStr ? "today" : "yesterday";
+      const dist = a.distanceKm ? `${a.distanceKm.toFixed(1)}km` : "";
+      const dur = a.durationMin ? `${Math.round(a.durationMin)}min` : "";
+      return `- ${day}: ${a.activityType} ${quoteUntrusted(a.name)}${dist || dur ? ` — ${[dist, dur].filter(Boolean).join(", ")}` : ""}`;
+    });
+  trainingBlock += justDone.length > 0 ? `\nDone today / yesterday:\n${justDone.join("\n")}` : `\nNothing recorded today or yesterday.`;
+  const comingLines = upcoming
+    .filter((w) => w.status !== "skipped")
+    .map((w) => {
+      const dateStr = wallDateString(w.date);
+      const targets = [
+        w.targetDistanceKm ? `${Number(w.targetDistanceKm)}km` : "",
+        w.targetDurationMin ? `${w.targetDurationMin}min` : "",
+      ].filter(Boolean).join(", ");
+      const state = w.status === "completed" ? " [done]" : "";
+      return `- ${formatDateShort(dateStr)}${dateStr === todayStr ? " (today)" : ""}: ${w.workoutType} "${w.title}"${targets ? ` — ${targets}` : ""}${state}`;
+    });
+  trainingBlock +=
+    comingLines.length > 0
+      ? `\nPlanned, today through the next 3 days:\n${comingLines.join("\n")}`
+      : `\nNo sessions planned for today or the next 3 days.`;
+
+  return [profileBlock, foodBlock, trainingBlock, renderHealthNotes(healthNotes, now, { resolveHint: false })]
+    .filter(Boolean)
+    .join("\n\n");
+}

@@ -1,10 +1,13 @@
 "use client";
 
-import { useState, useEffect, useCallback } from "react";
+import { useState } from "react";
 import Link from "next/link";
 import { DesktopNavLinks } from "@/app/nav";
 import { useT, useFmt } from "@/app/features-provider";
-import type { DictKey } from "@/lib/dict";
+import { useApi } from "@/lib/use-api";
+import { LoadError, StaleStrip } from "@/app/components/load-state";
+import { formatDuration, formatClock as fmtSecs, activityTypeLabel } from "@/lib/format";
+import { ZONE_COLORS, KIND_COLORS } from "@/lib/chart-colors";
 
 interface Activity {
   id: string;
@@ -23,32 +26,26 @@ interface Activity {
   startDateLocal: string;
 }
 
-function formatDuration(mins: number, t: (key: DictKey) => string): string {
-  const h = Math.floor(mins / 60);
-  const m = Math.round(mins % 60);
-  const hu = t("history.hoursShort");
-  const mu = t("history.minutesShort");
-  return h > 0 ? `${h}${hu} ${m}${mu}` : `${m}${mu}`;
-}
-
 function ActivityCard({ activity }: { activity: Activity }) {
   const t = useT();
   const fmt = useFmt();
-  const formatDate = (iso: string) => fmt.date(iso, { weekday: "short", day: "numeric", month: "short" });
+  // startDateLocal is the athlete's wall clock stored in a UTC field — read it
+  // back verbatim, or an evening session slips onto the next day east of UTC.
+  const formatDate = (iso: string) => fmt.wallDate(iso, { weekday: "short", day: "numeric", month: "short" });
   return (
     <Link href={`/activity/${activity.id}`} className="sticker sticker-press block p-4">
       <div className="flex items-start justify-between mb-2">
         <div>
           <h3 className="font-bold text-ink">{activity.name}</h3>
           <p className="text-sm text-moss font-semibold">
-            {formatDate(activity.startDateLocal)} &middot; {activity.activityType}
+            {formatDate(activity.startDateLocal)} &middot; {activityTypeLabel(activity.activityType, t)}
             {activity.source === "manual" && (
               <span className="ml-1 text-xs text-sage">{t("history.manual")}</span>
             )}
           </p>
         </div>
         {activity.stravaId && (
-          <span className="text-xs text-[#FC4C02] font-bold flex-shrink-0">
+          <span className="text-xs text-strava font-bold flex-shrink-0">
             Strava
           </span>
         )}
@@ -111,15 +108,6 @@ interface WeekZoneMix {
   zoneMin: [number, number, number, number, number]; hardPct: number | null;
 }
 
-function fmtSecs(sec: number): string {
-  const h = Math.floor(sec / 3600);
-  const m = Math.floor((sec % 3600) / 60);
-  const s = sec % 60;
-  return h > 0 ? `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}` : `${m}:${String(s).padStart(2, "0")}`;
-}
-
-const ZONE_COLORS = ["#99a17e", "#9ccb2e", "#e0b23c", "#e8813c", "#d9534c"];
-
 /**
  * 90-day best efforts + 8-week zone mix, computed from stored per-run
  * analyses. Collapsed into a compact card at the top of History.
@@ -127,18 +115,17 @@ const ZONE_COLORS = ["#99a17e", "#9ccb2e", "#e0b23c", "#e8813c", "#d9534c"];
 function TrendsSection() {
   const t = useT();
   const fmt = useFmt();
-  const [paceCurve, setPaceCurve] = useState<PaceCurveEntry[]>([]);
-  const [weeks, setWeeks] = useState<WeekZoneMix[]>([]);
-  const [sessionWeeks, setSessionWeeks] = useState<WeekSessionMix[]>([]);
-  const [loaded, setLoaded] = useState(false);
-
-  useEffect(() => {
-    fetch("/api/trends")
-      .then((r) => r.json())
-      .then((d) => { setPaceCurve(d.paceCurve || []); setWeeks(d.weeklyZones || []); setSessionWeeks(d.weeklySessions || []); })
-      .catch(() => {})
-      .finally(() => setLoaded(true));
-  }, []);
+  // Supplementary card: with no data (still loading, or the load failed and
+  // nothing is cached) it simply isn't drawn — the activity list below carries
+  // the screen's own error state.
+  const { data } = useApi<{ paceCurve?: PaceCurveEntry[]; weeklyZones?: WeekZoneMix[]; weeklySessions?: WeekSessionMix[] }>(
+    "/api/trends",
+    { domains: ["activities"] },
+  );
+  const paceCurve = data?.paceCurve || [];
+  const weeks = data?.weeklyZones || [];
+  const sessionWeeks = data?.weeklySessions || [];
+  const loaded = !!data;
 
   const hasZones = weeks.some((w) => w.analyzedMin > 0);
   // Sessions-per-week is the trend every athlete has. Shown whenever there
@@ -150,7 +137,6 @@ function TrendsSection() {
 
   const maxMin = Math.max(...weeks.map((w) => w.zoneMin.reduce((a, b) => a + b, 0)), 1);
   const maxSessionMin = Math.max(...sessionWeeks.map((w) => w.minutes), 1);
-  const KIND_COLORS: Record<string, string> = { climb: "#6db3e8", strength: "#e0b23c", run: "#9ccb2e", ride: "#e8813c", other: "#99a17e" };
   const KIND_LABELS: Record<string, string> = {
     climb: t("history.kindClimb"), strength: t("history.kindStrength"), run: t("history.kindRun"), ride: t("history.kindRide"), other: t("history.kindOther"),
   };
@@ -254,36 +240,17 @@ function TrendsSection() {
 export default function HistoryPage() {
   const t = useT();
   const fmt = useFmt();
-  const [activities, setActivities] = useState<Activity[]>([]);
   const [page, setPage] = useState(1);
-  const [totalPages, setTotalPages] = useState(1);
-  const [total, setTotal] = useState(0);
-  const [loading, setLoading] = useState(true);
   const [typeFilter, setTypeFilter] = useState("");
 
-  const fetchActivities = useCallback(async () => {
-    setLoading(true);
-    try {
-      const params = new URLSearchParams({ page: String(page), limit: "20" });
-      if (typeFilter) params.set("type", typeFilter);
-
-      const res = await fetch(`/api/strava/activities?${params}`);
-      if (res.ok) {
-        const data = await res.json();
-        setActivities(data.activities);
-        setTotalPages(data.totalPages);
-        setTotal(data.total);
-      }
-    } catch {
-      // ignore
-    } finally {
-      setLoading(false);
-    }
-  }, [page, typeFilter]);
-
-  useEffect(() => {
-    fetchActivities();
-  }, [fetchActivities]);
+  const params = new URLSearchParams({ page: String(page), limit: "20" });
+  if (typeFilter) params.set("type", typeFilter);
+  const { data, error, loading, fetchedAt, isPrevious, refresh } = useApi<{
+    activities: Activity[]; totalPages: number; total: number;
+  }>(`/api/strava/activities?${params}`, { domains: ["activities"], keepPrevious: true });
+  const activities = data?.activities || [];
+  const totalPages = data?.totalPages ?? 1;
+  const total = data?.total ?? 0;
 
   return (
     <main className="min-h-screen max-w-2xl mx-auto px-4 py-6 pb-24">
@@ -293,13 +260,13 @@ export default function HistoryPage() {
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img src="/icons/icon-64.png" alt="Brocco" className="w-6 h-6 rounded-full border-2 border-ink" />
           <span className="font-extrabold text-sm text-ink">{t("history.title")}</span>
-          <span className="text-xs text-sage font-bold ml-auto">{total} {fmt.plural(total, t("history.activityOne"), t("history.activityMany"))}</span>
+          {data && <span className="text-xs text-sage font-bold ml-auto">{total} {fmt.plural(total, t("history.activityOne"), t("history.activityMany"))}</span>}
         </div>
         {/* Desktop */}
         <div className="hidden md:flex items-center justify-between py-3">
           <div>
             <h1 className="text-2xl font-extrabold text-ink">{t("history.activityHistory")}</h1>
-            <p className="text-sm text-moss font-semibold">{total} {fmt.plural(total, t("history.activityOne"), t("history.activityMany"))}</p>
+            {data && <p className="text-sm text-moss font-semibold">{total} {fmt.plural(total, t("history.activityOne"), t("history.activityMany"))}</p>}
           </div>
           <DesktopNavLinks />
         </div>
@@ -323,10 +290,16 @@ export default function HistoryPage() {
         </select>
       </div>
 
-      {loading ? (
-        <div className="text-moss text-center py-12 font-semibold">{t("common.loading")}</div>
+      {/* "No activities yet" is only ever said about a load that SUCCEEDED. */}
+      {!data ? (
+        error && !loading ? (
+          <LoadError error={error} onRetry={refresh} />
+        ) : (
+          <div className="text-moss text-center py-12 font-semibold">{t("common.loading")}</div>
+        )
       ) : activities.length === 0 ? (
         <div className="text-center py-12">
+          <StaleStrip error={error} fetchedAt={fetchedAt} onRetry={refresh} className="mb-4 text-left" />
           <p className="text-moss font-semibold mb-2">{t("history.noActivities")}</p>
           <p className="text-sage text-sm font-semibold">
             {t("history.connectStravaPrefix")}{" "}
@@ -338,7 +311,8 @@ export default function HistoryPage() {
         </div>
       ) : (
         <>
-          <div className="space-y-3">
+          <StaleStrip error={error} fetchedAt={fetchedAt} onRetry={refresh} className="mb-3" />
+          <div className={`space-y-3 ${isPrevious ? "opacity-60" : ""}`} aria-busy={isPrevious}>
             {activities.map((a) => (
               <ActivityCard key={a.id} activity={a} />
             ))}
@@ -349,7 +323,7 @@ export default function HistoryPage() {
               <button
                 onClick={() => setPage((p) => Math.max(1, p - 1))}
                 disabled={page === 1}
-                className="btn-quiet px-3 py-1.5 text-sm disabled:opacity-40 disabled:cursor-not-allowed"
+                className="btn-quiet px-4 py-2.5 text-sm disabled:opacity-40 disabled:cursor-not-allowed"
               >
                 {t("calendar.previous")}
               </button>
@@ -359,7 +333,7 @@ export default function HistoryPage() {
               <button
                 onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
                 disabled={page === totalPages}
-                className="btn-quiet px-3 py-1.5 text-sm disabled:opacity-40 disabled:cursor-not-allowed"
+                className="btn-quiet px-4 py-2.5 text-sm disabled:opacity-40 disabled:cursor-not-allowed"
               >
                 {t("calendar.next")}
               </button>

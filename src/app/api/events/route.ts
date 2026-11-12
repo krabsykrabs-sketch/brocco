@@ -3,6 +3,7 @@ import { getSession } from "@/lib/session";
 import { prisma } from "@/lib/db";
 import { getEventOccurrences, getPlannedWorkouts, parseWall } from "@/lib/schedule";
 import { activityDayKey } from "@/lib/plan-progress";
+import { parseEventInput } from "@/lib/validation";
 import type { EventCategory, RecurrenceFreq } from "@prisma/client";
 
 const CATEGORIES = ["work", "family", "training", "social", "health", "birthday", "other"];
@@ -75,27 +76,32 @@ export async function POST(request: NextRequest) {
   const session = await getSession();
   if (!session.userId) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
-  const body = await request.json();
-  if (!body.title || !body.start) {
-    return NextResponse.json({ error: "title and start required" }, { status: 400 });
+  // Bad JSON, an unparsable date or a non-numeric number used to reach
+  // Prisma and come back as a 500; they are the caller's mistake → 400.
+  const body = await request.json().catch(() => null);
+  const parsed = parseEventInput(body, "create");
+  if (!parsed.ok) {
+    return NextResponse.json({ error: parsed.error }, { status: 400 });
   }
+  const input = parsed.input;
+  const start = input.start!;
 
-  const allDay = body.allDay ?? String(body.start).length <= 10;
+  const allDay = input.allDay ?? start.length <= 10;
   const event = await prisma.event.create({
     data: {
       userId: session.userId,
-      title: String(body.title),
-      location: body.location || null,
-      notes: body.notes || null,
+      title: input.title!,
+      location: input.location ?? null,
+      notes: input.notes ?? null,
       category: (CATEGORIES.includes(body.category) ? body.category : "other") as EventCategory,
-      startAt: parseWall(String(body.start)),
-      endAt: body.end ? parseWall(String(body.end)) : null,
+      startAt: parseWall(start),
+      endAt: input.end ? parseWall(input.end) : null,
       allDay,
       recurrence: (FREQS.includes(body.recurrence) ? body.recurrence : "none") as RecurrenceFreq,
-      recurrenceInterval: body.recurrenceInterval > 0 ? Number(body.recurrenceInterval) : 1,
-      recurrenceUntil: body.recurrenceUntil ? parseWall(String(body.recurrenceUntil)) : null,
-      recurrenceCount: body.recurrenceCount ? Number(body.recurrenceCount) : null,
-      reminderMinutes: body.reminderMinutes != null ? Number(body.reminderMinutes) : null,
+      recurrenceInterval: input.recurrenceInterval ?? 1,
+      recurrenceUntil: input.recurrenceUntil ? parseWall(input.recurrenceUntil) : null,
+      recurrenceCount: input.recurrenceCount ?? null,
+      reminderMinutes: input.reminderMinutes ?? null,
     },
   });
 

@@ -19,10 +19,10 @@ export function AppFooter() {
         className="flex items-center gap-1.5 text-xs text-moss hover:text-ink transition-colors"
       >
         {t("shell.poweredBy")}
-        <svg viewBox="0 0 24 24" className="w-3.5 h-3.5 fill-[#FC4C02]" aria-label="Strava">
+        <svg viewBox="0 0 24 24" className="w-3.5 h-3.5 fill-strava" aria-label="Strava">
           <path d="M15.387 17.944l-2.089-4.116h-3.065L15.387 24l5.15-10.172h-3.066m-7.008-5.599l2.836 5.598h4.172L10.463 0l-7 13.828h4.169" />
         </svg>
-        <span className="text-[#FC4C02]">Strava</span>
+        <span className="text-strava">Strava</span>
       </a>
       <span className="text-shade">|</span>
       <a href="/legal" className="text-xs text-moss hover:text-ink transition-colors">

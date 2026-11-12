@@ -19,7 +19,7 @@ export const YOGA_POSE_SLUGS = [
 const POSE_LABEL_BY_SLUG = new Map(EXERCISE_ART.map((e) => [e.slug, e.label]));
 /** `slug (Label)` pairs for prompts — the slug is the diagram key, the label the plain English name. */
 export const YOGA_POSE_HINTS = YOGA_POSE_SLUGS.filter((slug) => POSE_LABEL_BY_SLUG.has(slug)).map((slug) => `${slug} (${POSE_LABEL_BY_SLUG.get(slug)})`);
-import { startOfWeek, endOfWeek, subWeeks, format, subDays, addDays } from "date-fns";
+import { format } from "date-fns";
 import type Anthropic from "@anthropic-ai/sdk";
 import {
   applyPlanGeneration,
@@ -27,6 +27,26 @@ import {
   weekNumberForDate as weekNumberForPlanDate,
 } from "@/lib/apply-plan";
 import { normalizeUpdates } from "@/lib/apply-plan";
+import {
+  WORKOUT_TYPES,
+  ACTIVITY_KINDS,
+  isWorkoutType,
+  isActivityKind,
+  parseIsoDay,
+  describeFailures,
+  adjustWindowError,
+  type PlanChange,
+} from "@/lib/plan-changes";
+import {
+  activityTypeCondition,
+  parseRangeStart,
+  parseRangeEndInclusive,
+  clampLimit,
+  summarizeWeeks,
+  QUERY_LIMIT_MAX,
+} from "@/lib/query-normalize";
+import { RUN_TYPES, MANUAL_TYPE_FOR_KIND } from "@/lib/activity-types";
+import { cleanUntrusted, isValidTimeZone, UNTRUSTED_TOOL_NOTE } from "@/lib/prompt-text";
 import { normalizeEquipment } from "@/lib/equipment";
 import { serverTranslator, userLang, type ServerT } from "@/lib/i18n-server";
 import { fmtDate, fmtNumber, type Lang } from "@/lib/i18n";
@@ -113,13 +133,13 @@ export const toolDefinitions: Anthropic.Tool[] = [
   {
     name: "log_activity",
     description:
-      "Log a manual activity the user did but didn't record on Strava.",
+      "Log a manual activity the user DID (past or today — never a future session) but didn't record on Strava. Logging the same activity again within a few minutes is ignored, so a retry never double-counts.",
     input_schema: {
       type: "object" as const,
       properties: {
         date: {
           type: "string",
-          description: "ISO date, defaults to today",
+          description: "The athlete's LOCAL date 'yyyy-MM-dd' (or 'yyyy-MM-ddTHH:mm' if they said when). Defaults to now in their timezone.",
         },
         activity_type: {
           type: "string",
@@ -143,7 +163,7 @@ export const toolDefinitions: Anthropic.Tool[] = [
   {
     name: "query_data",
     description:
-      "Retrieve specific historical training data not in the default context window. query_type 'plan_outline' returns the ACTIVE plan's full structure — goal, race date, every phase, and every week's start date, detail level, target km, target sessions and session codes — use it before converting or restructuring an existing plan. query_type 'workout_details' returns the FULL content of planned sessions in a date range (default: today to +14 days): description, structured steps, targets, status, and for strength and yoga sessions the exact exercise/pose list of the linked guided timer session — use it whenever the athlete asks what a session involves or you need to check before changing one. Yoga sessions return their pose flow the same way (guided_session.kind \"yoga\").",
+      "Retrieve specific historical training data not in the default context window. Recorded-activity queries (activities, weekly_summary, pace_trend, heart_rate_trend, workout_comparison) default to the last 90 days and return at most `limit` rows — the most recent ones (default 20, max 100); 'weekly_summary' returns per-week totals broken down BY SPORT (by_sport.run.km, by_sport.cycle.km, …) — run_km is running only, never add sports together. query_type 'plan_outline' returns the ACTIVE plan's full structure — goal, race date, every phase, and every week's start date, detail level, target km, target sessions and session codes — use it before converting or restructuring an existing plan. query_type 'workout_details' returns the FULL content of planned sessions in a date range (default: today to +14 days): description, structured steps, targets, status, and for strength and yoga sessions the exact exercise/pose list of the linked guided timer session — use it whenever the athlete asks what a session involves or you need to check before changing one. Yoga sessions return their pose flow the same way (guided_session.kind \"yoga\").",
     input_schema: {
       type: "object" as const,
       properties: {
@@ -162,11 +182,15 @@ export const toolDefinitions: Anthropic.Tool[] = [
         filters: {
           type: "object",
           properties: {
-            activity_type: { type: "string" },
-            workout_type: { type: "string" },
-            date_from: { type: "string" },
-            date_to: { type: "string" },
-            limit: { type: "integer" },
+            activity_type: {
+              type: "string",
+              description:
+                "For activities / heart_rate_trend: a sport family — run, cycle, swim, hike, strength, climb, yoga (\"run\" includes trail, treadmill and virtual runs) — or an exact recorded type such as TrailRun. Case does not matter.",
+            },
+            workout_type: { type: "string", enum: [...WORKOUT_TYPES], description: "For workout_details: only planned sessions of this type." },
+            date_from: { type: "string", description: "'yyyy-MM-dd', the athlete's local date (inclusive)" },
+            date_to: { type: "string", description: "'yyyy-MM-dd', the athlete's local date — INCLUSIVE, the whole of that day" },
+            limit: { type: "integer", description: "Max rows, 1-100 (default 20)" },
           },
         },
         description: {
@@ -180,7 +204,7 @@ export const toolDefinitions: Anthropic.Tool[] = [
   {
     name: "adjust_plan",
     description:
-      "Make reactive micro-adjustments to workouts within the current week. Auto-applied immediately, no user confirmation needed. Use for: changing the distance, pace or duration of a session this week, MOVING a session to a different day this week (pass `date` in updates — you can move it and retarget it in the same adjustment), reducing intensity after fatigue signals, marking a workout as covered. Do NOT use for: adding/deleting workouts, changing workout types, anything beyond 7 days out, changing weekly mileage targets or phase boundaries.",
+      "Make reactive micro-adjustments to EXISTING workouts in the two-week detail window (this week and next — up to 14 days ahead of today; the tool rejects anything further out). Applied immediately, no user confirmation needed. Use for: changing the distance, pace or duration of a session, MOVING a session to a different day inside the window (pass `date` in updates — you can move it and retarget it in the same adjustment), reducing intensity after fatigue signals, marking a workout as covered. Do NOT use for: adding/deleting workouts, changing workout or sport types, anything more than 14 days out, changing weekly km targets — those are modify_plan.",
     input_schema: {
       type: "object" as const,
       properties: {
@@ -228,7 +252,7 @@ export const toolDefinitions: Anthropic.Tool[] = [
   {
     name: "modify_plan",
     description:
-      "Propose structural changes to the training plan. Requires user confirmation. Use for: adding/deleting workouts, changing workout types, moving workouts across weeks, modifying weekly mileage targets or phase boundaries, any change beyond 7 days out. ONE WORKOUT = ONE SPORT, ONE SESSION: when adding a brick or double day, add it as separate single-sport workouts on the same date (each its own activity_type/title/targets), never one combined entry — combined workouts don't sync to the watch.",
+      "Apply structural changes to the training plan. APPLIED IMMEDIATELY when called — the app has no confirmation step and no undo, so the confirmation happens in chat BEFORE the call: for anything destructive or large (deleting or skipping sessions, changing several sessions at once, changing a week's target) describe the change and wait for the athlete's yes; a single small change the athlete has just explicitly asked for (\"add a swim on Thursday\") is already confirmed — call it directly. Use for: adding/deleting/skipping workouts, changing workout or sport types, moving workouts across weeks, any change more than 14 days out, and setting a week's planned volume (action set_week_target: target_km and/or target_sessions for one week, named by week_number or by week_start). Phase boundaries cannot be edited here — restructuring phases means a new generate_plan. ALL-OR-NOTHING: the whole batch is validated first; if any change is invalid NOTHING is written and the error names the change to fix — correct it and resend the whole batch. An `add` identical to a workout already on the plan (same date, type and title) is skipped and reported, so resending a batch never duplicates sessions. ONE WORKOUT = ONE SPORT, ONE SESSION: when adding a brick or double day, add it as separate single-sport workouts on the same date (each its own activity_type/title/targets), never one combined entry — combined workouts don't sync to the watch.",
     input_schema: {
       type: "object" as const,
       properties: {
@@ -239,7 +263,7 @@ export const toolDefinitions: Anthropic.Tool[] = [
             properties: {
               action: {
                 type: "string",
-                enum: ["update", "skip", "add", "delete"],
+                enum: ["update", "skip", "add", "delete", "set_week_target"],
               },
               workout_id: {
                 type: "string",
@@ -247,16 +271,34 @@ export const toolDefinitions: Anthropic.Tool[] = [
               },
               date: {
                 type: "string",
-                description: "For add (ISO date)",
+                description: "For add ONLY: the new workout's ISO date. To MOVE an existing workout put `date` inside `updates`.",
+              },
+              week_number: {
+                type: "integer",
+                description: "For set_week_target: the plan week, as numbered in the plan context / plan_outline.",
+              },
+              week_start: {
+                type: "string",
+                description: "For set_week_target, instead of (or as a cross-check with) week_number: an ISO date inside that week.",
+              },
+              target_km: {
+                type: "number",
+                description: "For set_week_target: the week's planned RUNNING km (0-400; 0 for a week tracked by sessions).",
+              },
+              target_sessions: {
+                type: "integer",
+                description: "For set_week_target: the week's planned number of sessions (0-21).",
               },
               updates: {
                 type: "object",
                 description:
-                  "Fields to change (update) or the new workout's fields (add). Use exactly these names.",
+                  "update: the fields to change — at least one, an update without it is rejected. add: the new workout's fields. Use exactly these names.",
                 properties: {
                   title: { type: "string" },
-                  workout_type: { type: "string", description: "easy, long, tempo, interval, recovery, race_pace, cross_training, strength, yoga, rest, race, climbing" },
-                  activity_type: { type: "string", description: "run, cycle, swim, hike, strength, yoga, climb, other — REQUIRED for non-running sessions (a yoga/mobility flow is workout_type \"yoga\" + activity_type \"yoga\")" },
+                  // Generated from the Prisma enums (plan-changes.ts), which
+                  // the executor validates against too — one source of truth.
+                  workout_type: { type: "string", enum: [...WORKOUT_TYPES] },
+                  activity_type: { type: "string", enum: [...ACTIVITY_KINDS], description: "REQUIRED for non-running sessions (a yoga/mobility flow is workout_type \"yoga\" + activity_type \"yoga\")" },
                   distance: { type: "number", description: "KILOMETRES" },
                   pace: { type: "string" },
                   duration: { type: "number", description: "MINUTES" },
@@ -306,7 +348,11 @@ export const toolDefinitions: Anthropic.Tool[] = [
         },
         timezone: {
           type: "string",
-          description: "IANA timezone",
+          description: "IANA timezone name, e.g. 'Europe/Berlin' — not an offset or abbreviation",
+        },
+        hr_max_bpm: {
+          type: "integer",
+          description: "Maximum heart rate in bpm (100-230), when the athlete states or has measured it",
         },
         coaching_notes_update: {
           type: "object",
@@ -450,7 +496,7 @@ export const toolDefinitions: Anthropic.Tool[] = [
   {
     name: "add_weekly_tasks",
     description:
-      "Add weekly tasks (non-run activities) to the training plan. Use for strength work, mobility, nutrition reminders, recovery protocols. These appear as a checklist the user can tick off. Only works when an active plan exists.",
+      "Add checklist items to a specific week of the training plan — things the athlete ticks off BY HAND: nutrition reminders, recovery protocols, one-off prep (\"book the physio\", \"test race-day breakfast\"). NOT for strength, mobility, yoga or rehab sessions: a session that should happen N times a week is manage_weekly_goals (counted automatically from activities), and a session on a fixed day is a workout in the plan. Only works when an active plan exists; week_number must be a week of that plan. Adding a task that already exists for that week is ignored.",
     input_schema: {
       type: "object" as const,
       properties: {
@@ -642,6 +688,18 @@ export function toolsForFeatures(features: Features): Anthropic.Tool[] {
   });
 }
 
+/**
+ * The kitchen chat's tools: the recipe library, plus save_profile so a
+ * durable food fact said over the stove (an allergy, "we're vegetarian now")
+ * is not lost. Sending all fourteen coaching tools with every cooking
+ * question cost several thousand tokens a message for nothing.
+ */
+const KITCHEN_TOOL_NAMES = ["manage_recipe", "save_profile"];
+
+export function toolsForKitchen(features: Features): Anthropic.Tool[] {
+  return toolsForFeatures(features).filter((t) => KITCHEN_TOOL_NAMES.includes(t.name));
+}
+
 // --- Tool handlers ---
 
 interface ToolResult {
@@ -723,7 +781,20 @@ async function handleResolveHealthNote(
     return { success: false, error: hit.length === 0 ? `No active health note with id ${id}.` : `Id ${id} is ambiguous — give more characters.` };
   }
   await prisma.healthLog.update({ where: { id: hit[0].id }, data: { status: "resolved" } });
-  return { success: true, data: { resolved: hit[0].id, description: hit[0].description } };
+  // A notification is what marks a turn as having written something (see
+  // groundStatusMarker). Without one, a truthful "[STATUS:done] marked your
+  // knee as healed" was downgraded to :info.
+  const { t } = await notifyT(userId);
+  const short = hit[0].description.replace(/\s+/g, " ").trim();
+  return {
+    success: true,
+    data: { resolved: hit[0].id, description: hit[0].description },
+    notification: {
+      type: "health_resolved",
+      message: t("notify.healthResolved", { detail: short.length > 80 ? short.slice(0, 79) + "…" : short }),
+      data: { id: hit[0].id },
+    },
+  };
 }
 
 // --- log_health ---
@@ -774,11 +845,43 @@ async function handleLogActivity(
   userId: string
 ): Promise<ToolResult> {
   const activityType = input.activity_type as string;
-  const dateStr = input.date as string | undefined;
-  const date = dateStr ? new Date(dateStr) : new Date();
+  const dateStr = typeof input.date === "string" && input.date.trim() ? input.date.trim() : undefined;
   const durationMin = Number(input.duration_min);
   const distanceKm = input.distance_km ? Number(input.distance_km) : null;
-  const description = input.description as string;
+  const description = String(input.description ?? "").trim();
+
+  if (!description) return { success: false, error: "log_activity needs a `description`." };
+  if (!Number.isFinite(durationMin) || durationMin <= 0 || durationMin > 1440) {
+    return { success: false, error: `duration_min must be the session length in minutes (1-1440) — got ${JSON.stringify(input.duration_min)}. Nothing was logged.` };
+  }
+  if (distanceKm !== null && (!Number.isFinite(distanceKm) || distanceKm < 0 || distanceKm > 1000)) {
+    return { success: false, error: `distance_km must be a number of kilometres — got ${JSON.stringify(input.distance_km)}. Nothing was logged.` };
+  }
+
+  // start_date_local is the athlete's WALL clock (the same convention Strava
+  // rows use, and what every day/week grouping reads). The default used to be
+  // `new Date()` — the UTC instant — stored as if it were local time, so a
+  // session logged at 00:30 in Berlin landed on the previous day.
+  const tzProfile = await prisma.userProfile.findUnique({ where: { userId }, select: { timezone: true } });
+  const nowWall = nowInTimezone(tzProfile?.timezone || "Europe/Berlin"); // yyyy-MM-ddTHH:mm
+  const todayStr = nowWall.slice(0, 10);
+  let startLocal = parseWall(nowWall);
+  let startInstant = new Date();
+  if (dateStr) {
+    const parsed = parseWallStrict(dateStr);
+    if (!parsed) {
+      return { success: false, error: `"${dateStr}" is not a date — use 'yyyy-MM-dd' (or 'yyyy-MM-ddTHH:mm'), resolving words like "yesterday" yourself. Nothing was logged.` };
+    }
+    const day = dateStr.slice(0, 10);
+    if (day > todayStr) {
+      return { success: false, error: `${day} is in the future (today is ${todayStr}). log_activity records sessions that already happened — a planned session belongs in the plan (modify_plan). Nothing was logged.` };
+    }
+    // A bare "today" keeps the current time of day; anything else is taken as given.
+    if (!(day === todayStr && dateStr.length <= 10)) {
+      startLocal = parsed;
+      if (day !== todayStr) startInstant = parsed;
+    }
+  }
 
   // Parse pace if provided
   let paceSecondsPerKm: number | null = null;
@@ -787,6 +890,7 @@ async function handleLogActivity(
     const parts = avgPacePerKm.replace("/km", "").split(":");
     if (parts.length === 2) {
       paceSecondsPerKm = parseInt(parts[0]) * 60 + parseInt(parts[1]);
+      if (!Number.isFinite(paceSecondsPerKm)) paceSecondsPerKm = null;
     }
   } else if (distanceKm && distanceKm > 0) {
     paceSecondsPerKm = Math.round((durationMin * 60) / distanceKm);
@@ -795,31 +899,56 @@ async function handleLogActivity(
     avgPacePerKm = `${mins}:${secs.toString().padStart(2, "0")}/km`;
   }
 
-  // Map activity types to display names
-  const typeMap: Record<string, string> = {
-    run: "Run",
-    cycle: "Ride",
-    swim: "Swim",
-    strength: "WeightTraining",
-    yoga: "Yoga",
-    hike: "Hike",
-    climb: "RockClimbing",
-    other: "Workout",
-  };
+  // Same mapping a manually confirmed plan session uses (activity-types.ts).
+  const storedType = MANUAL_TYPE_FOR_KIND[activityType] || "Workout";
+
+  // A retried tool call (the reply was lost, the model called again) must not
+  // count the session twice: the same manual activity — type, name, day,
+  // duration, distance — logged in the last ten minutes is the same one.
+  const dayStart = parseWall(wallDateString(startLocal));
+  const recentTwin = await prisma.activity.findFirst({
+    where: {
+      userId,
+      source: "manual",
+      activityType: storedType,
+      name: description,
+      createdAt: { gte: new Date(Date.now() - 10 * 60 * 1000) },
+      startDateLocal: { gte: dayStart, lt: addDaysWall(dayStart, 1) },
+    },
+    orderBy: { createdAt: "desc" },
+    select: { id: true, name: true, activityType: true, durationMin: true, distanceKm: true },
+  });
+  if (
+    recentTwin &&
+    Math.abs(Number(recentTwin.durationMin) - durationMin) < 0.01 &&
+    Math.abs((recentTwin.distanceKm ? Number(recentTwin.distanceKm) : 0) - (distanceKm ?? 0)) < 0.01
+  ) {
+    // No notification: nothing was written by THIS call.
+    return {
+      success: true,
+      data: {
+        id: recentTwin.id,
+        name: recentTwin.name,
+        activityType: recentTwin.activityType,
+        duplicate: true,
+        note: "This exact activity was already logged a few minutes ago — it is in the log once, not logged again.",
+      },
+    };
+  }
 
   const activity = await prisma.activity.create({
     data: {
       userId,
       source: "manual",
       name: description,
-      activityType: typeMap[activityType] || "Workout",
+      activityType: storedType,
       distanceKm: distanceKm,
       durationMin: durationMin,
       avgPacePerKm,
       paceSecondsPerKm,
       perceivedEffort: input.perceived_effort ? Number(input.perceived_effort) : null,
-      startDate: date,
-      startDateLocal: date,
+      startDate: startInstant,
+      startDateLocal: startLocal,
     },
   });
 
@@ -849,25 +978,41 @@ async function handleQueryData(
 ): Promise<ToolResult> {
   const queryType = input.query_type as string;
   const filters = (input.filters as Record<string, unknown>) || {};
-  const dateFrom = filters.date_from
-    ? new Date(filters.date_from as string)
-    : subDays(new Date(), 90);
-  const dateTo = filters.date_to
-    ? new Date(filters.date_to as string)
-    : new Date();
-  const limit = (filters.limit as number) || 20;
+
+  // Activity timestamps are the athlete's wall clock anchored to UTC, so the
+  // range is built the same way: "now" is their local now (a plain new Date()
+  // is 1-2 h behind in Berlin and cut off the run they just finished), and
+  // date_to is INCLUSIVE — the whole of that day, not its first millisecond.
+  const tzProfile = await prisma.userProfile.findUnique({ where: { userId }, select: { timezone: true } });
+  const todayStr = todayInTimezone(tzProfile?.timezone || "Europe/Berlin");
+  const todayStart = parseWall(todayStr);
+  if (filters.date_from != null && filters.date_from !== "" && !parseRangeStart(filters.date_from)) {
+    return { success: false, error: `filters.date_from "${String(filters.date_from)}" is not a date — use 'yyyy-MM-dd'.` };
+  }
+  if (filters.date_to != null && filters.date_to !== "" && !parseRangeEndInclusive(filters.date_to)) {
+    return { success: false, error: `filters.date_to "${String(filters.date_to)}" is not a date — use 'yyyy-MM-dd'.` };
+  }
+  const dateFrom = parseRangeStart(filters.date_from) ?? addDaysWall(todayStart, -90);
+  const dateTo = parseRangeEndInclusive(filters.date_to) ?? (parseRangeEndInclusive(todayStr) as Date);
+  const limit = clampLimit(filters.limit, 20);
+  const typeFilter = activityTypeCondition(filters.activity_type);
+  // Trend queries read oldest → newest, but when the range holds more rows
+  // than `limit` it is the NEWEST that must survive the cut. (They used to
+  // be fetched ascending with `take`, which returned the oldest twenty of
+  // ninety days and silently dropped everything recent.)
+  const cutNote = (count: number) =>
+    count >= limit
+      ? { note: `Showing the most recent ${limit} rows in the range — there may be more. Narrow the dates or raise filters.limit (max ${QUERY_LIMIT_MAX}).` }
+      : {};
 
   switch (queryType) {
     case "activities": {
-      const where: Record<string, unknown> = {
-        userId,
-        startDateLocal: { gte: dateFrom, lte: dateTo },
-      };
-      if (filters.activity_type) {
-        where.activityType = filters.activity_type;
-      }
       const activities = await prisma.activity.findMany({
-        where,
+        where: {
+          userId,
+          startDateLocal: { gte: dateFrom, lte: dateTo },
+          ...(typeFilter ? { activityType: typeFilter } : {}),
+        },
         orderBy: { startDateLocal: "desc" },
         take: limit,
         select: {
@@ -886,21 +1031,30 @@ async function handleQueryData(
       return {
         success: true,
         data: {
+          range: { from: wallDateString(dateFrom), to: wallDateString(dateTo) },
           activities: activities.map((a) => ({
             ...a,
+            name: cleanUntrusted(a.name, 100),
             distanceKm: a.distanceKm ? Number(a.distanceKm) : null,
             durationMin: Number(a.durationMin),
             elevationGainM: a.elevationGainM ? Number(a.elevationGainM) : null,
-            date: format(new Date(a.startDateLocal), "yyyy-MM-dd"),
+            date: wallDateString(new Date(a.startDateLocal)),
           })),
+          ...cutNote(activities.length),
         },
       };
     }
     case "workout_details": {
-      const from = filters.date_from ? new Date(filters.date_from as string) : new Date(new Date().toISOString().slice(0, 10));
-      const to = filters.date_to ? new Date(filters.date_to as string) : addDays(from, 14);
+      // Planned dates are date-only, so the day itself is the inclusive bound.
+      const from = parseIsoDay(filters.date_from) ?? todayStart;
+      const to = parseIsoDay(filters.date_to) ?? addDaysWall(from, 14);
+      const wantedType = isWorkoutType(filters.workout_type) ? filters.workout_type : null;
       const rows = await prisma.plannedWorkout.findMany({
-        where: { plan: { userId, status: "active" }, date: { gte: from, lte: to } },
+        where: {
+          plan: { userId, status: "active" },
+          date: { gte: from, lte: to },
+          ...(wantedType ? { workoutType: wantedType } : {}),
+        },
         orderBy: { date: "asc" },
         take: Math.min(limit, 40),
         select: {
@@ -919,13 +1073,13 @@ async function handleQueryData(
       return {
         success: true,
         data: {
-          range: { from: format(from, "yyyy-MM-dd"), to: format(to, "yyyy-MM-dd") },
+          range: { from: wallDateString(from), to: wallDateString(to) },
           workouts: rows.map((w) => {
             const g = guidedByWorkout.get(w.id);
             const def = (g?.definition as Def | null) || null;
             return {
               id: w.id,
-              date: format(new Date(w.date), "yyyy-MM-dd"),
+              date: wallDateString(new Date(w.date)),
               week_number: w.weekNumber,
               title: w.title,
               workout_type: w.workoutType,
@@ -955,7 +1109,9 @@ async function handleQueryData(
       };
     }
     case "weekly_summary": {
-      const weekStart = startOfWeek(dateFrom, { weekStartsOn: 1 });
+      // Whole weeks: start at the Monday of the week date_from falls in.
+      const fromDow = dateFrom.getUTCDay() === 0 ? 7 : dateFrom.getUTCDay();
+      const weekStart = addDaysWall(parseWall(wallDateString(dateFrom)), -(fromDow - 1));
       const activities = await prisma.activity.findMany({
         where: {
           userId,
@@ -969,41 +1125,26 @@ async function handleQueryData(
         },
       });
 
-      const weeks: Record<string, { km: number; hours: number; count: number }> = {};
-      for (const a of activities) {
-        const ws = format(
-          startOfWeek(new Date(a.startDateLocal), { weekStartsOn: 1 }),
-          "yyyy-MM-dd"
-        );
-        if (!weeks[ws]) weeks[ws] = { km: 0, hours: 0, count: 0 };
-        weeks[ws].km += a.distanceKm ? Number(a.distanceKm) : 0;
-        weeks[ws].hours += Number(a.durationMin) / 60;
-        weeks[ws].count++;
-      }
-
+      // Per sport family, never one summed km: adding ride and run
+      // kilometres produced a "weekly mileage" no one had run.
       return {
         success: true,
         data: {
-          weeks: Object.entries(weeks)
-            .sort(([a], [b]) => a.localeCompare(b))
-            .map(([week, data]) => ({
-              week,
-              km: Math.round(data.km * 10) / 10,
-              hours: Math.round(data.hours * 10) / 10,
-              sessions: data.count,
-            })),
+          range: { from: wallDateString(weekStart), to: wallDateString(dateTo) },
+          weeks: summarizeWeeks(activities),
+          note: "Weeks start on Monday. run_km is running only; by_sport lists each sport's own sessions, km and hours — never add km across sports.",
         },
       };
     }
     case "pace_trend": {
-      const runs = await prisma.activity.findMany({
+      const rows = await prisma.activity.findMany({
         where: {
           userId,
           startDateLocal: { gte: dateFrom, lte: dateTo },
-          activityType: { in: ["Run", "TrailRun", "VirtualRun"] },
+          activityType: { in: RUN_TYPES },
           paceSecondsPerKm: { not: null },
         },
-        orderBy: { startDateLocal: "asc" },
+        orderBy: { startDateLocal: "desc" },
         take: limit,
         select: {
           name: true,
@@ -1013,27 +1154,30 @@ async function handleQueryData(
           startDateLocal: true,
         },
       });
+      const runs = rows.reverse();
       return {
         success: true,
         data: {
           runs: runs.map((r) => ({
-            date: format(new Date(r.startDateLocal), "yyyy-MM-dd"),
-            name: r.name,
+            date: wallDateString(new Date(r.startDateLocal)),
+            name: cleanUntrusted(r.name, 100),
             pace: r.avgPacePerKm,
             paceSeconds: r.paceSecondsPerKm,
             distanceKm: r.distanceKm ? Number(r.distanceKm) : null,
           })),
+          ...cutNote(runs.length),
         },
       };
     }
     case "heart_rate_trend": {
-      const runs = await prisma.activity.findMany({
+      const rows = await prisma.activity.findMany({
         where: {
           userId,
           startDateLocal: { gte: dateFrom, lte: dateTo },
           avgHeartRate: { not: null },
+          ...(typeFilter ? { activityType: typeFilter } : {}),
         },
-        orderBy: { startDateLocal: "asc" },
+        orderBy: { startDateLocal: "desc" },
         take: limit,
         select: {
           name: true,
@@ -1044,28 +1188,32 @@ async function handleQueryData(
           startDateLocal: true,
         },
       });
+      const runs = rows.reverse();
       return {
         success: true,
         data: {
           activities: runs.map((r) => ({
-            date: format(new Date(r.startDateLocal), "yyyy-MM-dd"),
-            name: r.name,
+            date: wallDateString(new Date(r.startDateLocal)),
+            name: cleanUntrusted(r.name, 100),
             type: r.activityType,
             avgHR: r.avgHeartRate,
             maxHR: r.maxHeartRate,
             pace: r.avgPacePerKm,
           })),
+          ...cutNote(runs.length),
         },
       };
     }
     case "workout_comparison": {
-      const runs = await prisma.activity.findMany({
+      // Had no `take` at all — ninety days of runs in one tool result.
+      const rows = await prisma.activity.findMany({
         where: {
           userId,
           startDateLocal: { gte: dateFrom, lte: dateTo },
-          activityType: { in: ["Run", "TrailRun", "VirtualRun"] },
+          activityType: { in: RUN_TYPES },
         },
-        orderBy: { startDateLocal: "asc" },
+        orderBy: { startDateLocal: "desc" },
+        take: limit,
         select: {
           name: true,
           activityType: true,
@@ -1078,18 +1226,20 @@ async function handleQueryData(
           startDateLocal: true,
         },
       });
+      const runs = rows.reverse();
       return {
         success: true,
         data: {
           runs: runs.map((r) => ({
-            date: format(new Date(r.startDateLocal), "yyyy-MM-dd"),
-            name: r.name,
+            date: wallDateString(new Date(r.startDateLocal)),
+            name: cleanUntrusted(r.name, 100),
             distanceKm: r.distanceKm ? Number(r.distanceKm) : null,
             durationMin: Number(r.durationMin),
             pace: r.avgPacePerKm,
             avgHR: r.avgHeartRate,
             elevationM: r.elevationGainM ? Number(r.elevationGainM) : null,
           })),
+          ...cutNote(runs.length),
         },
       };
     }
@@ -1163,10 +1313,20 @@ async function handleAdjustPlan(
     error?: string;
   }> = [];
 
+  // adjust_plan is the no-confirmation tool, so it is fenced to the two-week
+  // detail window the prompt describes (ADJUST_WINDOW_DAYS). The description
+  // said "7 days", the prompt "this week + next", and nothing enforced
+  // either — a session two months out could be rewritten without a word.
+  const tzProfile = await prisma.userProfile.findUnique({ where: { userId }, select: { timezone: true } });
+  const todayStr = todayInTimezone(tzProfile?.timezone || "Europe/Berlin");
+
   for (const adj of adjustments) {
-    const workout = await prisma.plannedWorkout.findFirst({
-      where: { id: adj.workout_id, plan: { userId, status: "active" } },
-    });
+    // A non-uuid id makes Prisma throw on the uuid column rather than match nothing.
+    const workout = /^[0-9a-f-]{36}$/i.test(String(adj.workout_id || ""))
+      ? await prisma.plannedWorkout.findFirst({
+          where: { id: adj.workout_id, plan: { userId, status: "active" } },
+        })
+      : null;
 
     if (!workout) {
       results.push({
@@ -1176,6 +1336,16 @@ async function handleAdjustPlan(
         error:
           "No workout with that id on the active plan. The workout_id is wrong or stale — re-read the plan context and use an id listed there.",
       });
+      continue;
+    }
+
+    const outOfWindow =
+      adjustWindowError(wallDateString(workout.date), todayStr, "This workout is on") ??
+      (typeof adj.updates?.date === "string" || typeof adj.updates?.new_date === "string"
+        ? adjustWindowError(String(adj.updates?.date ?? adj.updates?.new_date).slice(0, 10), todayStr, "The new date")
+        : null);
+    if (outOfWindow) {
+      results.push({ workoutId: adj.workout_id, action: adj.action, success: false, error: outOfWindow });
       continue;
     }
 
@@ -1191,7 +1361,7 @@ async function handleAdjustPlan(
     // with a second workout). It touches two rows, so it can't go through the
     // single-row updateData path below.
     if (adj.action === "swap_rest_day") {
-      const swap = await applyRestDaySwap(userId, workout, adj.updates);
+      const swap = await applyRestDaySwap(userId, workout, adj.updates, todayStr);
       if (!swap.success) {
         results.push({
           workoutId: adj.workout_id,
@@ -1300,7 +1470,7 @@ async function handleAdjustPlan(
         success: false,
         error:
           adj.action === "update_targets"
-            ? "update_targets needs at least one of distance, pace or duration in `updates`."
+            ? "update_targets needs at least one of distance, pace, duration or date in `updates`."
             : `Unsupported action "${adj.action}".`,
       });
       continue;
@@ -1371,7 +1541,8 @@ async function handleAdjustPlan(
 async function applyRestDaySwap(
   userId: string,
   workout: { id: string; date: Date; planId: string; weekNumber: number },
-  updates: Record<string, unknown> | undefined
+  updates: Record<string, unknown> | undefined,
+  todayStr: string
 ): Promise<
   | { success: true; newDate: string; partnerId?: string }
   | { success: false; error: string }
@@ -1379,15 +1550,19 @@ async function applyRestDaySwap(
   const partnerId = updates?.swap_with_workout_id as string | undefined;
 
   if (partnerId) {
-    const partner = await prisma.plannedWorkout.findFirst({
-      where: { id: partnerId, plan: { userId, status: "active" } },
-    });
+    const partner = /^[0-9a-f-]{36}$/i.test(partnerId)
+      ? await prisma.plannedWorkout.findFirst({
+          where: { id: partnerId, plan: { userId, status: "active" } },
+        })
+      : null;
     if (!partner) {
       return {
         success: false,
         error: `swap_with_workout_id "${partnerId}" is not a workout on the active plan.`,
       };
     }
+    const partnerOutOfWindow = adjustWindowError(wallDateString(partner.date), todayStr, "The workout to swap with is on");
+    if (partnerOutOfWindow) return { success: false, error: partnerOutOfWindow };
     // Each row takes the other's weekNumber along with its date — the Plan tab
     // groups strictly by weekNumber, so a swap across a week boundary would
     // otherwise leave a workout displayed under a week it no longer falls in.
@@ -1442,34 +1617,43 @@ async function handleModifyPlan(
   userId: string,
   chatMessageId?: string
 ): Promise<ToolResult> {
-  const changes = (input.changes || []) as Array<{
-    action: string;
-    workout_id?: string;
-    date?: string;
-    updates?: Record<string, unknown>;
-    reason?: string;
-  }>;
+  const changes = (input.changes || []) as PlanChange[];
   const summary = String(input.summary || "Plan changes applied by Brocco");
 
   if (!Array.isArray(changes) || changes.length === 0) {
     return { success: false, error: "No changes provided" };
   }
 
-  // Apply changes directly (Brocco should have asked for verbal confirmation first)
-  const results = await applyPlanModifications(userId, changes);
+  // Applied directly — the confirmation, where one is needed, happened in
+  // chat before this call (see the tool description and ADJUSTMENT RULES).
+  // All-or-nothing: the batch is validated as a whole and written in one
+  // transaction, so a failure never leaves half a restructure behind.
+  const outcome = await applyPlanModifications(userId, changes);
+  const { results } = outcome;
 
-  const failed = results.filter((r) => !r.success);
-  const appliedCount = results.length - failed.length;
-
-  // Nothing landed in the database — report a failure so the coach tells the
-  // user instead of announcing a change that never happened.
-  if (appliedCount === 0) {
+  if (!outcome.applied) {
+    const failedCount = results.filter((r) => !r.success).length;
     return {
       success: false,
-      error: `No plan changes were applied. ${failed
-        .map((f) => `${f.action}${f.workoutId ? ` on ${f.workoutId}` : ""}: ${f.error}`)
-        .join(" | ")}`,
+      error:
+        `NOTHING was changed — modify_plan is all-or-nothing and ${failedCount} of ${results.length} change(s) could not be applied: ` +
+        `${describeFailures(results)}. Fix ${failedCount === 1 ? "that change" : "those changes"} and send the whole batch again.`,
       data: { modifications: results },
+    };
+  }
+
+  const skipped = results.filter((r) => r.skipped);
+  // Every change was already in place (a retried batch). True, but nothing
+  // was written by this call — so no notification, which is what licenses a
+  // "done" status.
+  if (outcome.written === 0) {
+    return {
+      success: true,
+      data: {
+        modifications: results,
+        appliedCount: 0,
+        note: "Nothing new was written: every change in this batch is already in place on the plan (see the notes). Do not send it again.",
+      },
     };
   }
 
@@ -1478,19 +1662,16 @@ async function handleModifyPlan(
   const { t } = await notifyT(userId);
   return {
     success: true,
-    data: { modifications: results, summary, appliedCount, failedCount: failed.length },
+    data: {
+      modifications: results,
+      summary,
+      appliedCount: outcome.written,
+      alreadyInPlaceCount: skipped.length,
+      failedCount: 0,
+    },
     notification: {
-      type: failed.length > 0 ? "plan_modified_partial" : "plan_modified",
-      message:
-        failed.length > 0
-          ? t("notify.partlyApplied", {
-              failed: failed.length,
-              total: results.length,
-              errors: failed.map((f) => f.error).join(" "),
-            })
-          : input.summary
-            ? summary
-            : t("notify.planChangesApplied"),
+      type: "plan_modified",
+      message: input.summary ? summary : t("notify.planChangesApplied"),
     },
   };
 }
@@ -1556,6 +1737,35 @@ async function handleGeneratePlan(
     };
   }
 
+  // Enums and dates are checked here, before the transaction: a bad value
+  // used to throw out of Prisma mid-generation and reach the model as "the
+  // tool crashed", with no hint which of seventy workouts was wrong.
+  const problems: string[] = [];
+  if (!parseIsoDay(startDate)) problems.push(`start_date ${JSON.stringify(startDate)} is not an ISO date`);
+  if (raceDate && !parseIsoDay(raceDate)) problems.push(`race_date ${JSON.stringify(raceDate)} is not an ISO date`);
+  planWeeks.forEach((w, i) => {
+    if (!parseIsoDay(w?.start_date)) problems.push(`plan_weeks[${i}].start_date ${JSON.stringify(w?.start_date)} is not an ISO date`);
+    if (!Number.isInteger(Number(w?.week_number))) problems.push(`plan_weeks[${i}].week_number ${JSON.stringify(w?.week_number)} is not an integer`);
+  });
+  workouts.forEach((w, i) => {
+    if (!parseIsoDay(w?.date)) problems.push(`workouts[${i}].date ${JSON.stringify(w?.date)} is not an ISO date`);
+    if (w?.workout_type && !isWorkoutType(w.workout_type)) problems.push(`workouts[${i}].workout_type "${w.workout_type}" is not one of ${WORKOUT_TYPES.join(", ")}`);
+    if (w?.activity_type && !isActivityKind(w.activity_type)) problems.push(`workouts[${i}].activity_type "${w.activity_type}" is not one of ${ACTIVITY_KINDS.join(", ")}`);
+    if (w?.target_duration_min != null && !Number.isFinite(Number(w.target_duration_min))) problems.push(`workouts[${i}].target_duration_min ${JSON.stringify(w.target_duration_min)} is not a number`);
+  });
+  if (problems.length > 0) {
+    return {
+      success: false,
+      error:
+        `The plan was NOT created — ${problems.length} value(s) are invalid: ${problems.slice(0, 8).join("; ")}` +
+        `${problems.length > 8 ? `; and ${problems.length - 8} more` : ""}. Fix them and call generate_plan again with the full plan.`,
+    };
+  }
+  // The column is an integer; a fractional duration made the whole insert fail.
+  for (const w of workouts) {
+    if (w.target_duration_min != null) w.target_duration_min = Math.round(Number(w.target_duration_min));
+  }
+
   // Apply plan directly (Brocco should have asked for verbal confirmation first)
   const payload = {
     plan_name: planName,
@@ -1613,21 +1823,71 @@ async function handleAddWeeklyTasks(
     return { success: false, error: "No active plan. Create a plan first." };
   }
 
+  // week_number must name a week of this plan. It was written unchecked, and
+  // a task filed under a week the plan does not have shows up nowhere.
+  const [planWeeks, workoutWeeks, existing] = await Promise.all([
+    prisma.planWeek.findMany({ where: { planId: activePlan.id }, select: { weekNumber: true } }),
+    prisma.plannedWorkout.findMany({ where: { planId: activePlan.id }, distinct: ["weekNumber"], select: { weekNumber: true } }),
+    prisma.weeklyTask.findMany({ where: { planId: activePlan.id }, select: { weekNumber: true, description: true, category: true } }),
+  ]);
+  // Legacy plans have no PlanWeek rows; their weeks are the ones workouts carry.
+  const knownWeeks = new Set((planWeeks.length > 0 ? planWeeks : workoutWeeks).map((w) => w.weekNumber));
+
   const validCategories = ["strength", "mobility", "nutrition", "recovery", "sport", "other"];
-  const taskData = tasks.map((t) => ({
-    planId: activePlan.id,
-    weekNumber: t.week_number,
-    description: t.description,
-    category: (validCategories.includes(t.category) ? t.category : "other") as "strength" | "mobility" | "nutrition" | "recovery" | "sport" | "other",
-    status: "pending" as const,
-  }));
+  type Category = "strength" | "mobility" | "nutrition" | "recovery" | "sport" | "other";
+  const taskKey = (weekNumber: number, category: string, description: string) =>
+    `${weekNumber}|${category}|${description.replace(/\s+/g, " ").trim().toLowerCase()}`;
+  const taken = new Set(existing.map((e) => taskKey(e.weekNumber, e.category, e.description)));
+
+  const problems: string[] = [];
+  const taskData: Array<{ planId: string; weekNumber: number; description: string; category: Category; status: "pending" }> = [];
+  let alreadyThere = 0;
+  tasks.forEach((task, i) => {
+    const weekNumber = Number(task?.week_number);
+    const description = String(task?.description ?? "").trim();
+    if (!Number.isInteger(weekNumber) || (knownWeeks.size > 0 && !knownWeeks.has(weekNumber))) {
+      problems.push(`tasks[${i}].week_number ${JSON.stringify(task?.week_number)} is not a week of the active plan`);
+      return;
+    }
+    if (!description) {
+      problems.push(`tasks[${i}].description is empty`);
+      return;
+    }
+    const category = (validCategories.includes(task.category) ? task.category : "other") as Category;
+    // A retried call (or the same task listed twice) adds nothing.
+    const key = taskKey(weekNumber, category, description);
+    if (taken.has(key)) {
+      alreadyThere++;
+      return;
+    }
+    taken.add(key);
+    taskData.push({ planId: activePlan.id, weekNumber, description, category, status: "pending" });
+  });
+
+  if (problems.length > 0) {
+    const weeksList = [...knownWeeks].sort((a, b) => a - b);
+    return {
+      success: false,
+      error:
+        `No tasks were added: ${problems.join("; ")}.` +
+        (weeksList.length > 0 ? ` The plan's weeks are ${weeksList[0]}–${weeksList[weeksList.length - 1]}.` : ""),
+    };
+  }
+
+  if (taskData.length === 0) {
+    // Nothing written by this call, so no notification.
+    return {
+      success: true,
+      data: { tasksCreated: 0, alreadyThere, note: "These tasks are already on the plan for that week — nothing was added again." },
+    };
+  }
 
   await prisma.weeklyTask.createMany({ data: taskData });
 
   const { t } = await notifyT(userId);
   return {
     success: true,
-    data: { tasksCreated: taskData.length },
+    data: { tasksCreated: taskData.length, alreadyThere },
     notification: {
       type: "tasks_added",
       message:
@@ -1646,6 +1906,7 @@ import {
   getAgenda,
   renderAgendaText,
   todayInTimezone,
+  nowInTimezone,
   wallDateString,
   addDaysWall,
 } from "@/lib/schedule";
@@ -1838,9 +2099,20 @@ async function handleQuerySchedule(
 
   const agenda = await getAgenda(userId, from, to, { includeRestWorkouts: false });
 
+  // Event titles and locations are athlete-typed (or dictated, or imported)
+  // free text: flattened and quoted before they reach the model.
+  const schedule = renderAgendaText({
+    ...agenda,
+    events: agenda.events.map((e) => ({
+      ...e,
+      title: `«${cleanUntrusted(e.title, 100)}»`,
+      location: e.location ? cleanUntrusted(e.location, 80) : e.location,
+    })),
+  });
+
   return {
     success: true,
-    data: { schedule: renderAgendaText(agenda), today },
+    data: { schedule, today, content_note: `Event titles are shown in «…». ${UNTRUSTED_TOOL_NOTE}` },
   };
 }
 
@@ -1892,6 +2164,16 @@ async function handleCreateWorkout(
 
 // --- manage_recipe ---
 
+/** A stored JSON string list, each entry flattened and bounded for a tool result. */
+function cleanList(raw: unknown, maxItems: number, maxChars: number): string[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((v): v is string => typeof v === "string")
+    .slice(0, maxItems)
+    .map((v) => cleanUntrusted(v, maxChars))
+    .filter(Boolean);
+}
+
 async function handleManageRecipe(
   input: Record<string, unknown>,
   userId: string
@@ -1915,13 +2197,14 @@ async function handleManageRecipe(
       data: {
         recipes: recipes.map((r) => ({
           recipe_id: r.id,
-          title: r.title,
-          tags: r.tags,
+          title: cleanUntrusted(r.title, 120),
+          tags: cleanList(r.tags, 12, 40),
           servings: r.servings,
           time_min: r.timeMin,
           times_cooked: r.timesCooked,
-          ingredients: ((r.ingredients as string[]) || []).slice(0, 12),
+          ingredients: cleanList(r.ingredients, 12, 160),
         })),
+        content_note: UNTRUSTED_TOOL_NOTE,
         count: recipes.length,
         hint: recipes.length === 0 ? "No matches in the library — suggest something from general knowledge instead." : "Use action 'get' for full steps.",
       },
@@ -1931,17 +2214,22 @@ async function handleManageRecipe(
   if (action === "get") {
     const recipe = await prisma.recipe.findFirst({ where: { id: input.recipe_id as string, userId } });
     if (!recipe) return { success: false, error: "Recipe not found" };
+    // Recipe text comes from photo scans, pasted web pages and dictation —
+    // the least trustworthy text in the app. It goes to the model flattened
+    // (no control characters or line breaks inside a field), bounded, and
+    // labelled as content rather than instructions.
     return {
       success: true,
       data: {
+        content_note: UNTRUSTED_TOOL_NOTE,
         recipe_id: recipe.id,
-        title: recipe.title,
+        title: cleanUntrusted(recipe.title, 120),
         servings: recipe.servings,
         time_min: recipe.timeMin,
-        tags: recipe.tags,
-        ingredients: recipe.ingredients,
-        steps: recipe.steps,
-        notes: recipe.notes,
+        tags: cleanList(recipe.tags, 12, 40),
+        ingredients: cleanList(recipe.ingredients, 60, 200),
+        steps: cleanList(recipe.steps, 40, 800),
+        notes: recipe.notes ? cleanUntrusted(recipe.notes, 800) : null,
       },
     };
   }
@@ -2075,6 +2363,7 @@ const PROFILE_FIELDS = [
   "goal_time",
   "timezone",
   "primary_sport",
+  "hr_max_bpm",
 ] as const;
 
 /** The `saved_fields` identifiers the model sees, as words for the chip. */
@@ -2094,38 +2383,72 @@ async function handleSaveProfile(
     return { success: false, error: "User profile not found" };
   }
 
-  // Build update data for typed columns
+  // Everything is validated BEFORE anything is written: the name used to be
+  // saved first and a later bad field then failed the call, leaving half a
+  // save behind an error message.
   const updateData: Record<string, unknown> = {};
   const savedFields: string[] = [];
+  const invalid: string[] = [];
+  let newName: string | null = null;
 
   if (input.name !== undefined) {
-    // Update user name, not profile
-    await prisma.user.update({ where: { id: userId }, data: { name: input.name as string } });
-    savedFields.push("name");
+    const name = String(input.name ?? "").trim();
+    if (!name || name.length > 80) invalid.push("name must be 1-80 characters");
+    else {
+      newName = name; // lives on the user row, not the profile
+      savedFields.push("name");
+    }
   }
   if (input.years_running !== undefined) {
-    updateData.yearsRunning = Number(input.years_running);
-    savedFields.push("years_running");
+    const n = Number(input.years_running);
+    if (!Number.isFinite(n) || n < 0 || n > 90) invalid.push(`years_running ${JSON.stringify(input.years_running)} is not a number of years`);
+    else {
+      updateData.yearsRunning = Math.round(n);
+      savedFields.push("years_running");
+    }
   }
   if (input.weekly_km_baseline !== undefined) {
-    updateData.weeklyKmBaseline = Number(input.weekly_km_baseline);
-    savedFields.push("weekly_km_baseline");
+    const n = Number(input.weekly_km_baseline);
+    if (!Number.isFinite(n) || n < 0 || n > 500) invalid.push(`weekly_km_baseline ${JSON.stringify(input.weekly_km_baseline)} is not a weekly km figure`);
+    else {
+      updateData.weeklyKmBaseline = n;
+      savedFields.push("weekly_km_baseline");
+    }
   }
   if (input.goal_race !== undefined) {
     updateData.goalRace = input.goal_race as string;
     savedFields.push("goal_race");
   }
   if (input.goal_race_date !== undefined) {
-    updateData.goalRaceDate = new Date(input.goal_race_date as string);
-    savedFields.push("goal_race_date");
+    const d = parseIsoDay(input.goal_race_date);
+    if (!d) invalid.push(`goal_race_date ${JSON.stringify(input.goal_race_date)} is not an ISO date (YYYY-MM-DD)`);
+    else {
+      updateData.goalRaceDate = d;
+      savedFields.push("goal_race_date");
+    }
   }
   if (input.goal_time !== undefined) {
     updateData.goalTime = input.goal_time as string;
     savedFields.push("goal_time");
   }
   if (input.timezone !== undefined) {
-    updateData.timezone = input.timezone as string;
-    savedFields.push("timezone");
+    // Every date in the app is computed through this value. An unknown zone
+    // ("CET", "+02:00", "Berlin") used to be stored as given, after which
+    // the Intl formatters threw and each caller fell back to UTC on its own.
+    const tz = typeof input.timezone === "string" ? input.timezone.trim() : "";
+    if (!isValidTimeZone(tz)) invalid.push(`timezone ${JSON.stringify(input.timezone)} is not an IANA timezone name such as "Europe/Berlin" or "America/New_York"`);
+    else {
+      updateData.timezone = tz;
+      savedFields.push("timezone");
+    }
+  }
+  if (input.hr_max_bpm !== undefined) {
+    const bpm = Number(input.hr_max_bpm);
+    if (!Number.isFinite(bpm) || bpm < 100 || bpm > 230) invalid.push(`hr_max_bpm ${JSON.stringify(input.hr_max_bpm)} must be between 100 and 230`);
+    else {
+      updateData.hrMaxBpm = Math.round(bpm);
+      savedFields.push("hr_max_bpm");
+    }
   }
   if (input.primary_sport !== undefined) {
     const sport = String(input.primary_sport).trim().toLowerCase();
@@ -2143,29 +2466,50 @@ async function handleSaveProfile(
   }
 
   // Deep-merge coaching_notes_update into existing coaching_notes
-  if (input.coaching_notes_update && typeof input.coaching_notes_update === "object") {
+  if (input.coaching_notes_update && typeof input.coaching_notes_update === "object" && !Array.isArray(input.coaching_notes_update)) {
     const existing = (profile.coachingNotes as Record<string, unknown>) || {};
-    updateData.coachingNotes = deepMerge(existing, input.coaching_notes_update as Record<string, unknown>);
-    savedFields.push("coaching_notes");
+    // Keys starting with "_" are the consolidation archive (coaching-notes.ts)
+    // — bookkeeping the coach never sees and must not be able to overwrite.
+    const incoming = Object.fromEntries(
+      Object.entries(input.coaching_notes_update as Record<string, unknown>).filter(([k]) => !k.startsWith("_"))
+    );
+    if (Object.keys(incoming).length > 0) {
+      updateData.coachingNotes = deepMerge(existing, incoming);
+      savedFields.push("coaching_notes");
+    }
+  }
+
+  if (invalid.length > 0) {
+    return {
+      success: false,
+      error: `Nothing was saved — ${invalid.join("; ")}. Correct ${invalid.length === 1 ? "it" : "them"} and call save_profile again with all the fields.`,
+    };
   }
 
   // No recognised field means nothing is written. Returning success here
   // produced a "Profile updated: " badge over an unchanged profile — the same
-  // false success the plan tools had.
-  if (Object.keys(updateData).length === 0) {
+  // false success the plan tools had. (`savedFields`, not `updateData`: a
+  // call with only `name` writes the user row and leaves updateData empty,
+  // and was told "Nothing was saved" after its name had been saved.)
+  if (savedFields.length === 0) {
     return {
       success: false,
       error:
         "Nothing was saved — none of the supplied keys are fields save_profile can write. " +
-        "Supported: name, years_running, weekly_km_baseline, goal_race, goal_race_date, goal_time, primary_sport, hr_max_bpm, coaching_notes_update. " +
+        "Supported: name, years_running, weekly_km_baseline, goal_race, goal_race_date, goal_time, primary_sport, timezone, hr_max_bpm, training_equipment, coaching_notes_update. " +
         "Anything else belongs in coaching_notes_update.",
     };
   }
 
-  await prisma.userProfile.update({
-    where: { userId },
-    data: updateData,
-  });
+  if (newName !== null) {
+    await prisma.user.update({ where: { id: userId }, data: { name: newName } });
+  }
+  if (Object.keys(updateData).length > 0) {
+    await prisma.userProfile.update({
+      where: { userId },
+      data: updateData,
+    });
+  }
   if (updateData.coachingNotes) void consolidateCoachingNotesIfLarge(userId);
 
   const { t } = await notifyT(userId);

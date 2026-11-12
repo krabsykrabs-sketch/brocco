@@ -23,6 +23,16 @@ export function activityDayKey(startDateLocal: Date): string {
   return new Date(startDateLocal).toISOString().slice(0, 10);
 }
 
+/**
+ * The startDateLocal window that covers a plan, last day included.
+ * `endDate` is the plan's final day at 00:00, so "<= endDate" only matched
+ * an activity logged at exactly midnight — everything done on the last day
+ * (usually the race) was missing. Half-open: [start 00:00, end + 1 day).
+ */
+export function planActivityRange(startDate: Date, endDate: Date): { gte: Date; lt: Date } {
+  return { gte: startDate, lt: new Date(endDate.getTime() + 86_400_000) };
+}
+
 export function groupActivitiesByDay<T extends MatchableActivity>(
   activities: T[]
 ): Map<string, T[]> {

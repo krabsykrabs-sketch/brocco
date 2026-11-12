@@ -9,7 +9,12 @@ import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { PageHeader } from "../nav";
 import { categoryMeta, EVENT_CATEGORY_META, getWorkoutTypeColor } from "@/lib/categories";
-import { useScreenContext, useDataChanged } from "@/lib/capture-context";
+import { useScreenContext, useDataChanged, emitDataChanged } from "@/lib/capture-context";
+import { useApi, apiJson, jsonInit, apiErrorMessage } from "@/lib/use-api";
+import { localIso, localToday, parseLocalDate, addDaysIso } from "@/lib/local-date";
+import { MARK_COLORS } from "@/lib/chart-colors";
+import { LoadError, StaleStrip } from "@/app/components/load-state";
+import { Sheet } from "@/app/components/sheet";
 import { isCompatibleType, isRunning } from "@/lib/activity-types";
 import { isAutoDetectable } from "@/lib/plan-progress";
 import { ResolveButtons } from "@/app/resolve-buttons";
@@ -148,29 +153,20 @@ function activityDetail(a: ActivityItem, lang: Lang, t: T): string {
 
 // --- Local date helpers (all on yyyy-MM-dd strings, week starts Monday) ---
 
-function todayStr(): string {
-  const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-}
-function toDate(s: string): Date { return new Date(`${s}T00:00:00`); }
-function toStr(d: Date): string {
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-}
-function addDaysStr(s: string, n: number): string {
-  const d = toDate(s); d.setDate(d.getDate() + n); return toStr(d);
-}
+// The day primitives (localToday, parseLocalDate, localIso, addDaysIso) are the
+// app-wide ones in @/lib/local-date; only the week/month arithmetic lives here.
 function startOfWeekStr(s: string): string {
-  const d = toDate(s);
+  const d = parseLocalDate(s);
   const dow = d.getDay() === 0 ? 7 : d.getDay();
   d.setDate(d.getDate() - (dow - 1));
-  return toStr(d);
+  return localIso(d);
 }
 function startOfMonthStr(s: string): string { return s.slice(0, 8) + "01"; }
 function addMonthsStr(s: string, n: number): string {
-  const d = toDate(startOfMonthStr(s)); d.setMonth(d.getMonth() + n); return toStr(d);
+  const d = parseLocalDate(startOfMonthStr(s)); d.setMonth(d.getMonth() + n); return localIso(d);
 }
 function fmt(s: string, lang: Lang, opts: Intl.DateTimeFormatOptions): string {
-  return fmtDate(toDate(s), lang, opts);
+  return fmtDate(parseLocalDate(s), lang, opts);
 }
 
 /** The dates one page of a view covers (the month grid spans whole weeks). */
@@ -178,18 +174,18 @@ function rangeFor(view: ViewMode, anchor: string): [string, string] {
   if (view === "day") return [anchor, anchor];
   if (view === "week") {
     const ws = startOfWeekStr(anchor);
-    return [ws, addDaysStr(ws, 6)];
+    return [ws, addDaysIso(ws, 6)];
   }
   const gridStart = startOfWeekStr(startOfMonthStr(anchor));
-  const lastDay = addDaysStr(addMonthsStr(anchor, 1), -1);
-  return [gridStart, addDaysStr(startOfWeekStr(lastDay), 6)];
+  const lastDay = addDaysIso(addMonthsStr(anchor, 1), -1);
+  return [gridStart, addDaysIso(startOfWeekStr(lastDay), 6)];
 }
 
 /** The anchor one page earlier (-1) or later (+1), in this view's unit. */
 function shiftAnchor(view: ViewMode, anchor: string, offset: PageOffset): string {
   if (offset === 0) return anchor;
-  if (view === "day") return addDaysStr(anchor, offset);
-  if (view === "week") return addDaysStr(anchor, offset * 7);
+  if (view === "day") return addDaysIso(anchor, offset);
+  if (view === "week") return addDaysIso(anchor, offset * 7);
   return addMonthsStr(anchor, offset);
 }
 
@@ -290,6 +286,15 @@ function SwipePager({
   const transform = target !== null ? `translateX(${-target * 100}%)` : `translateX(${dragOffset}px)`;
   const useTransition = !swiping && !settling;
 
+  // The pager's own state changes on every touchmove. The page elements only
+  // depend on what the parent handed down, so they are built once per parent
+  // render: a drag then re-renders this shell (one transform) and React skips
+  // all three page subtrees.
+  const pages = useMemo(
+    () => ({ prev: renderPage(-1), current: renderPage(0), next: renderPage(1) }),
+    [renderPage],
+  );
+
   return (
     <div
       ref={containerRef}
@@ -306,11 +311,11 @@ function SwipePager({
         {/* inert, not aria-hidden: the off-screen pages are full of links, and
             they must not take focus or be read out while parked. */}
         <div key={pageKey(-1)} inert className="absolute top-0 right-full w-full">
-          {renderPage(-1)}
+          {pages.prev}
         </div>
-        <div key={pageKey(0)}>{renderPage(0)}</div>
+        <div key={pageKey(0)}>{pages.current}</div>
         <div key={pageKey(1)} inert className="absolute top-0 left-full w-full">
-          {renderPage(1)}
+          {pages.next}
         </div>
       </div>
     </div>
@@ -356,7 +361,7 @@ function isGuidedWorkout(w: WorkoutItem): boolean {
  * three days — a missed session is still worth doing, next week's isn't yet.
  */
 function canStartWorkout(w: WorkoutItem, state: WorkoutState, today: string): boolean {
-  return isGuidedWorkout(w) && state !== "done" && w.date <= today && w.date >= addDaysStr(today, -3);
+  return isGuidedWorkout(w) && state !== "done" && w.date <= today && w.date >= addDaysIso(today, -3);
 }
 
 /**
@@ -374,13 +379,10 @@ function StartWorkoutButton({ workoutId, className = "" }: { workoutId: string; 
     if (busy) return;
     setBusy(true);
     try {
-      const res = await fetch("/api/guided-workouts/generate", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ plannedWorkoutId: workoutId }),
-      });
-      if (!res.ok) throw new Error("generate failed");
-      const { workout } = await res.json();
+      const { workout } = await apiJson<{ workout: { id: string } }>(
+        "/api/guided-workouts/generate",
+        jsonInit("POST", { plannedWorkoutId: workoutId }),
+      );
       router.push(`/workout?start=${workout.id}`);
     } catch {
       emitToast({ text: t("calendar.startFailed"), kind: "error" });
@@ -425,7 +427,7 @@ function WorkoutChip({ workout, matched, state }: { workout: WorkoutItem; matche
           <p className="text-xs font-bold text-clay truncate">{t("calendar.notRun")}</p>
         </div>
       ) : state === "unconfirmed" ? (
-        <div className="px-2.5 py-1.5 bg-[#faeed8] min-w-0">
+        <div className="px-2.5 py-1.5 bg-sun-soft min-w-0">
           <p className="label-xs">? {t("confirm.notConfirmed")}</p>
           <p className="text-[10px] text-moss font-semibold truncate">{t("confirm.notConfirmedHint")}</p>
         </div>
@@ -664,7 +666,7 @@ function WorkoutDetailCard({
         // keeps the "did it happen?" prompt so it can be resolved instead.
         <div className="border-t-2 border-ink">
           {state === "unconfirmed" && (
-            <div className="bg-[#faeed8] border-b-2 border-shade px-3 py-2 flex items-center justify-between gap-3">
+            <div className="bg-sun-soft border-b-2 border-shade px-3 py-2 flex items-center justify-between gap-3">
               <div className="min-w-0">
                 <p className="label-xs">{t("confirm.didItHappen")}</p>
                 <p className="text-[10px] text-moss font-semibold">{t("confirm.notConfirmedHint")}</p>
@@ -679,7 +681,7 @@ function WorkoutDetailCard({
         </div>
       ) : state === "unconfirmed" || (state === "today" && !isAutoDetectable(workout.activityType, stravaConnected)) ? (
         // The app can't see this sport happen — ask, don't accuse.
-        <div className="bg-[#faeed8] border-t-2 border-ink px-3 py-2 flex items-center justify-between gap-3">
+        <div className="bg-sun-soft border-t-2 border-ink px-3 py-2 flex items-center justify-between gap-3">
           <div className="min-w-0">
             <p className="label-xs">{t("confirm.didItHappen")}</p>
             <p className="text-[10px] text-moss font-semibold">{t("confirm.notConfirmedHint")}</p>
@@ -687,7 +689,9 @@ function WorkoutDetailCard({
           <ResolveButtons workoutId={workout.workoutId} compact />
         </div>
       ) : (
-        <Link href={`/calendar?view=day&date=${workout.date}`} className="block bg-ghost border-t-2 border-ink px-3 py-2 sticker-press">
+        // This card IS the day view, so the old link back to it went nowhere.
+        // The label promises the plan: the week's arc this session sits in.
+        <Link href="/plan" className="block bg-ghost border-t-2 border-ink px-3 py-2 sticker-press">
           <p className="text-xs font-bold text-moss">
             {state === "today" ? t("calendar.notLoggedOpenPlan") : t("calendar.openInPlan")}
           </p>
@@ -704,9 +708,12 @@ function DayView({
   details,
   onEventTap,
   stravaConnected = true,
+  pending = false,
 }: {
   date: string;
   stravaConnected?: boolean;
+  /** `data` is still the previous range's — an empty day is not yet a fact. */
+  pending?: boolean;
   data: { events: EventOccurrence[]; workouts: WorkoutItem[]; activities: ActivityItem[] };
   today: string;
   details: Record<string, WorkoutDetail | null>;
@@ -736,7 +743,9 @@ function DayView({
 
       {rows.length === 0 && (
         <p className="text-xs text-sage font-semibold py-1">
-          {date < today ? t("calendar.nothingWasPlanned") : t("calendar.nothingPlanned")}
+          {pending
+            ? t("common.loading")
+            : date < today ? t("calendar.nothingWasPlanned") : t("calendar.nothingPlanned")}
         </p>
       )}
 
@@ -779,11 +788,13 @@ function EventFormModal({
   const t = useT();
   const [form, setForm] = useState(initial);
   const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const set = (patch: Partial<EventFormData>) => setForm((f) => ({ ...f, ...patch }));
 
   async function handleSave() {
-    if (!form.title.trim() || !form.date) return;
+    if (saving || !form.title.trim() || !form.date) return;
     setSaving(true);
+    setError(null);
     const allDay = form.allDay || !form.time;
     // Multi-day support: an end date different from the start date makes the
     // event span days (trip, overnight travel). All-day multi-day events get
@@ -808,114 +819,132 @@ function EventFormModal({
       recurrenceUntil: form.recurrenceUntil || null,
       reminderMinutes: form.reminderMinutes ? Number(form.reminderMinutes) : null,
     };
-    const res = form.id
-      ? await fetch(`/api/events/${form.id}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) })
-      : await fetch("/api/events", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
-    setSaving(false);
-    if (res.ok) { onSaved(); onClose(); }
+    try {
+      if (form.id) await apiJson(`/api/events/${form.id}`, jsonInit("PUT", payload));
+      else await apiJson("/api/events", jsonInit("POST", payload));
+    } catch (e) {
+      // Offline, a 500, a rejected field: say so and give the button back —
+      // the sheet used to sit on "Saving…" or close as if it had worked.
+      setError(apiErrorMessage(e, t("event.saveFailed")));
+      setSaving(false);
+      return;
+    }
+    onSaved();
+    onClose();
   }
 
   const inputCls = "field";
 
   return (
-    <div className="fixed inset-0 z-[80] flex items-end md:items-center justify-center">
-      <div className="absolute inset-0 bg-ink/40" onClick={onClose} />
-      <div className="relative w-full md:max-w-md bg-paper border-2 border-ink rounded-t-2xl md:rounded-2xl md:shadow-[4px_4px_0_var(--color-shade)] p-4 max-h-[90vh] overflow-y-auto safe-bottom">
-        <div className="flex items-center justify-between mb-3">
-          <h2 className="text-sm font-extrabold text-ink">{form.id ? t("event.edit") : t("calendar.newEvent")}</h2>
-          <button onClick={onClose} aria-label={t("common.close")} className="text-moss hover:text-ink text-xl leading-none">&times;</button>
-        </div>
-
-        <div className="space-y-2.5">
-          <input autoFocus value={form.title} onChange={(e) => set({ title: e.target.value })} placeholder={t("event.title")} className={inputCls} />
-
-          <div className="flex gap-2">
-            <input type="date" value={form.date} onChange={(e) => set({ date: e.target.value })} className={inputCls} />
-            <label className="flex items-center gap-1.5 text-xs text-ink font-bold flex-shrink-0 px-1">
-              <input type="checkbox" checked={form.allDay} onChange={(e) => set({ allDay: e.target.checked })} className="accent-[#9ccb2e]" />
-              {t("event.allDay")}
-            </label>
-          </div>
-
-          {!form.allDay && (
-            <div className="flex gap-2 items-center">
-              <input type="time" value={form.time} onChange={(e) => set({ time: e.target.value })} className={inputCls} />
-              <span className="text-moss text-xs font-bold">{t("event.to")}</span>
-              <input type="time" value={form.endTime} onChange={(e) => set({ endTime: e.target.value })} className={inputCls} />
-            </div>
-          )}
-
-          <div className="flex gap-2 items-center">
-            <span className="text-xs text-moss font-bold flex-shrink-0 w-14">{t("event.endsOn")}</span>
-            <input
-              type="date"
-              value={form.endDate}
-              min={form.date}
-              onChange={(e) => set({ endDate: e.target.value })}
-              className={inputCls}
-              title={t("event.endsOnHint")}
-            />
-            {form.endDate && form.endDate !== form.date && (
-              <button onClick={() => set({ endDate: "" })} className="text-xs text-moss font-bold hover:text-ink flex-shrink-0">{t("event.clear")}</button>
-            )}
-          </div>
-
-          <div className="flex flex-wrap gap-1.5">
-            {Object.entries(EVENT_CATEGORY_META).map(([key, meta]) => (
-              <button
-                key={key}
-                onClick={() => set({ category: key })}
-                className={`px-2.5 py-1 rounded-full text-xs border-2 transition-colors font-bold ${
-                  form.category === key ? "border-ink text-ink" : "border-shade text-moss hover:border-ink"
-                }`}
-                style={form.category === key ? { backgroundColor: meta.color } : {}}
-              >
-                {CATEGORY_KEY[key] ? t(CATEGORY_KEY[key]) : meta.label}
-              </button>
-            ))}
-          </div>
-
-          <input value={form.location} onChange={(e) => set({ location: e.target.value })} placeholder={t("event.location")} className={inputCls} />
-          <textarea value={form.notes} onChange={(e) => set({ notes: e.target.value })} placeholder={t("event.notes")} rows={2} className={inputCls} />
-
-          <div className="flex gap-2 items-center">
-            <select value={form.recurrence} onChange={(e) => set({ recurrence: e.target.value })} className={inputCls}>
-              <option value="none">{t("event.noRepeat")}</option>
-              <option value="daily">{t("event.daily")}</option>
-              <option value="weekly">{t("event.weekly")}</option>
-              <option value="monthly">{t("event.monthly")}</option>
-              <option value="yearly">{t("event.yearly")}</option>
-            </select>
-            {form.recurrence !== "none" && (
-              <input
-                type="date" value={form.recurrenceUntil} onChange={(e) => set({ recurrenceUntil: e.target.value })}
-                className={inputCls} title={t("event.repeatUntil")}
-              />
-            )}
-          </div>
-
-          <select value={form.reminderMinutes} onChange={(e) => set({ reminderMinutes: e.target.value })} className={inputCls}>
-            <option value="">{t("event.noReminder")}</option>
-            <option value="0">{t("event.atStart")}</option>
-            <option value="15">{t("event.min15Before")}</option>
-            <option value="60">{t("event.hourBefore")}</option>
-            <option value="1440">{t("event.dayBefore")}</option>
-          </select>
-
+    <Sheet
+      title={form.id ? t("event.edit") : t("calendar.newEvent")}
+      onClose={onClose}
+      busy={saving}
+      footer={
+        <>
+          {error && <p role="alert" className="text-xs text-clay font-bold mb-2">{error}</p>}
           <button
+            type="button"
             onClick={handleSave}
-            disabled={saving || !form.title.trim()}
-            className="btn-brocco w-full py-2.5 text-sm"
+            disabled={saving || !form.title.trim() || !form.date}
+            className="btn-brocco w-full py-2.5 text-sm disabled:opacity-60"
           >
             {saving ? t("common.saving") : form.id ? t("event.saveChanges") : t("event.add")}
           </button>
+        </>
+      }
+    >
+      <div className="space-y-2.5 pt-1">
+        <input value={form.title} onChange={(e) => set({ title: e.target.value })} placeholder={t("event.title")} aria-label={t("event.title")} className={inputCls} />
+
+        <div className="flex gap-2">
+          <input type="date" value={form.date} onChange={(e) => set({ date: e.target.value })} className={inputCls} />
+          <label className="flex items-center gap-1.5 text-xs text-ink font-bold flex-shrink-0 px-1 min-h-11">
+            <input type="checkbox" checked={form.allDay} onChange={(e) => set({ allDay: e.target.checked })} className="accent-brocco" />
+            {t("event.allDay")}
+          </label>
         </div>
+
+        {!form.allDay && (
+          <div className="flex gap-2 items-center">
+            <input type="time" value={form.time} onChange={(e) => set({ time: e.target.value })} className={inputCls} />
+            <span className="text-moss text-xs font-bold">{t("event.to")}</span>
+            <input type="time" value={form.endTime} onChange={(e) => set({ endTime: e.target.value })} className={inputCls} />
+          </div>
+        )}
+
+        <div className="flex gap-2 items-center">
+          <span className="text-xs text-moss font-bold flex-shrink-0 w-14">{t("event.endsOn")}</span>
+          <input
+            type="date"
+            value={form.endDate}
+            min={form.date}
+            onChange={(e) => set({ endDate: e.target.value })}
+            className={inputCls}
+            title={t("event.endsOnHint")}
+          />
+          {form.endDate && form.endDate !== form.date && (
+            <button type="button" onClick={() => set({ endDate: "" })} className="tap-target text-xs text-moss font-bold hover:text-ink flex-shrink-0">{t("event.clear")}</button>
+          )}
+        </div>
+
+        <div className="flex flex-wrap gap-1.5">
+          {Object.entries(EVENT_CATEGORY_META).map(([key, meta]) => (
+            <button
+              type="button"
+              key={key}
+              onClick={() => set({ category: key })}
+              aria-pressed={form.category === key}
+              className={`px-2.5 py-1 rounded-full text-xs border-2 transition-colors font-bold ${
+                form.category === key ? "border-ink text-ink" : "border-shade text-moss hover:border-ink"
+              }`}
+              style={form.category === key ? { backgroundColor: meta.color } : {}}
+            >
+              {CATEGORY_KEY[key] ? t(CATEGORY_KEY[key]) : meta.label}
+            </button>
+          ))}
+        </div>
+
+        <input value={form.location} onChange={(e) => set({ location: e.target.value })} placeholder={t("event.location")} className={inputCls} />
+        <textarea value={form.notes} onChange={(e) => set({ notes: e.target.value })} placeholder={t("event.notes")} rows={2} className={inputCls} />
+
+        <div className="flex gap-2 items-center">
+          <select value={form.recurrence} onChange={(e) => set({ recurrence: e.target.value })} className={inputCls}>
+            <option value="none">{t("event.noRepeat")}</option>
+            <option value="daily">{t("event.daily")}</option>
+            <option value="weekly">{t("event.weekly")}</option>
+            <option value="monthly">{t("event.monthly")}</option>
+            <option value="yearly">{t("event.yearly")}</option>
+          </select>
+          {form.recurrence !== "none" && (
+            <input
+              type="date" value={form.recurrenceUntil} onChange={(e) => set({ recurrenceUntil: e.target.value })}
+              className={inputCls} title={t("event.repeatUntil")}
+            />
+          )}
+        </div>
+
+        <select value={form.reminderMinutes} onChange={(e) => set({ reminderMinutes: e.target.value })} className={inputCls}>
+          <option value="">{t("event.noReminder")}</option>
+          <option value="0">{t("event.atStart")}</option>
+          <option value="15">{t("event.min15Before")}</option>
+          <option value="60">{t("event.hourBefore")}</option>
+          <option value="1440">{t("event.dayBefore")}</option>
+        </select>
       </div>
-    </div>
+    </Sheet>
   );
 }
 
 // --- Event detail sheet ---
+
+/** An event row as GET /api/events/[id] returns it (wall-clock strings). */
+interface StoredEvent {
+  id: string; title: string; location: string | null; notes: string | null; category: string;
+  start: string; end: string | null; allDay: boolean;
+  recurrence: string; recurrenceInterval: number | null; recurrenceUntil: string | null;
+  recurrenceCount: number | null; reminderMinutes: number | null;
+}
 
 function EventDetailSheet({
   occurrence,
@@ -930,15 +959,25 @@ function EventDetailSheet({
 }) {
   const t = useT();
   const lang = useLang();
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState<"edit" | "delete" | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  // A recurring delete can't be taken back (see removeForGood), so it asks first.
+  const [confirm, setConfirm] = useState<"occurrence" | "series" | null>(null);
   const meta = categoryMeta(occurrence.category);
+  const eventUrl = `/api/events/${occurrence.eventId}`;
 
   async function loadForEdit() {
-    setBusy(true);
-    const res = await fetch(`/api/events/${occurrence.eventId}`);
-    setBusy(false);
-    if (!res.ok) return;
-    const { event } = await res.json();
+    if (busy) return;
+    setBusy("edit");
+    setError(null);
+    let event: StoredEvent;
+    try {
+      ({ event } = await apiJson<{ event: StoredEvent }>(eventUrl));
+    } catch (e) {
+      setError(apiErrorMessage(e, t("event.loadFailed")));
+      setBusy(null);
+      return;
+    }
     onEdit({
       id: event.id,
       title: event.title,
@@ -958,51 +997,237 @@ function EventDetailSheet({
     onClose();
   }
 
-  async function handleDelete(scope: "occurrence" | "series") {
-    setBusy(true);
-    const url = scope === "occurrence"
-      ? `/api/events/${occurrence.eventId}?scope=occurrence&date=${occurrence.date}`
-      : `/api/events/${occurrence.eventId}`;
-    const res = await fetch(url, { method: "DELETE" });
-    setBusy(false);
-    if (res.ok) { onChanged(); onClose(); }
+  /**
+   * A one-off event: delete at once, offer Undo. Undo re-creates the row from
+   * a snapshot taken just before — GET returns, and POST accepts, every field
+   * the table stores for a non-recurring event, so what comes back is the
+   * same event under a new id (nothing else references event ids).
+   */
+  async function deleteWithUndo() {
+    if (busy) return;
+    setBusy("delete");
+    setError(null);
+    let snapshot: Omit<StoredEvent, "id">;
+    try {
+      const { event } = await apiJson<{ event: StoredEvent }>(eventUrl);
+      snapshot = {
+        title: event.title, location: event.location, notes: event.notes, category: event.category,
+        start: event.start, end: event.end, allDay: event.allDay,
+        recurrence: event.recurrence, recurrenceInterval: event.recurrenceInterval,
+        recurrenceUntil: event.recurrenceUntil, recurrenceCount: event.recurrenceCount,
+        reminderMinutes: event.reminderMinutes,
+      };
+      await apiJson(eventUrl, { method: "DELETE" });
+    } catch (e) {
+      setError(apiErrorMessage(e, t("event.deleteFailed")));
+      setBusy(null);
+      return;
+    }
+    emitToast({
+      text: t("event.deleted").replace("{title}", occurrence.title),
+      kind: "info",
+      action: {
+        label: t("common.undo"),
+        // Runs after this sheet is gone (and maybe after the calendar is) —
+        // so it announces the change on the bus rather than calling back.
+        run: async () => {
+          try {
+            await apiJson("/api/events", jsonInit("POST", snapshot));
+            emitDataChanged(["calendar"]);
+          } catch (e) {
+            emitToast({ text: apiErrorMessage(e, t("event.restoreFailed")), kind: "error" });
+          }
+        },
+      },
+    });
+    onChanged();
+    onClose();
   }
 
+  /**
+   * One occurrence, or the whole series, of a recurring event. No Undo here:
+   * a skipped occurrence is an exdate no endpoint can remove again, and a
+   * re-created series would come back without its exdates — so these are
+   * confirmed first instead.
+   */
+  async function removeForGood(scope: "occurrence" | "series") {
+    if (busy) return;
+    setBusy("delete");
+    setError(null);
+    try {
+      await apiJson(
+        scope === "occurrence" ? `${eventUrl}?scope=occurrence&date=${occurrence.date}` : eventUrl,
+        { method: "DELETE" },
+      );
+    } catch (e) {
+      setError(apiErrorMessage(e, t("event.deleteFailed")));
+      setBusy(null);
+      return;
+    }
+    onChanged();
+    onClose();
+  }
+
+  const actionCls = "flex-1 py-2.5 text-sm disabled:opacity-50";
+
   return (
-    <div className="fixed inset-0 z-[80] flex items-end md:items-center justify-center">
-      <div className="absolute inset-0 bg-ink/40" onClick={onClose} />
-      <div className="relative w-full md:max-w-md bg-paper border-2 border-ink rounded-t-2xl md:rounded-2xl md:shadow-[4px_4px_0_var(--color-shade)] p-4 safe-bottom">
-        <div className="flex items-start gap-3 mb-3">
-          <div className="w-1.5 self-stretch rounded-full border border-ink/60" style={{ backgroundColor: meta.color }} />
-          <div className="flex-1 min-w-0">
-            <h2 className="text-base font-extrabold text-ink">{occurrence.category === "birthday" ? "🎂 " : ""}{occurrence.title}</h2>
-            <p className="text-xs text-moss font-semibold mt-0.5">
-              {fmt(occurrence.date, lang, { weekday: "long", day: "numeric", month: "long" })}
-              {!occurrence.allDay && ` · ${occurrence.start.slice(11, 16)}${occurrence.end ? `–${occurrence.end.slice(11, 16)}` : ""}`}
-              {occurrence.recurring && ` · ${t("calendar.repeats")}`}
-            </p>
-            {occurrence.location && <p className="text-xs text-moss font-semibold mt-1">📍 {occurrence.location}</p>}
-            {occurrence.notes && <p className="text-xs text-ink mt-2 whitespace-pre-wrap">{occurrence.notes}</p>}
-          </div>
-          <button onClick={onClose} aria-label={t("common.close")} className="text-moss hover:text-ink text-xl leading-none">&times;</button>
-        </div>
-        <div className="flex gap-2">
-          <button onClick={loadForEdit} disabled={busy} className="btn-quiet flex-1 py-2 text-sm disabled:opacity-50">{t("common.edit")}</button>
-          {occurrence.recurring ? (
+    <Sheet
+      title={occurrence.title}
+      onClose={onClose}
+      busy={busy !== null}
+      alert={confirm !== null}
+      hideHeader
+      footer={
+        <>
+          {error && <p role="alert" className="text-xs text-clay font-bold mb-2">{error}</p>}
+          {confirm ? (
             <>
-              <button onClick={() => handleDelete("occurrence")} disabled={busy} className="btn-danger flex-1 py-2 text-sm disabled:opacity-50">{t("calendar.deleteThis")}</button>
-              <button onClick={() => handleDelete("series")} disabled={busy} className="btn-danger flex-1 py-2 text-sm disabled:opacity-50">{t("calendar.deleteAll")}</button>
+              <p className="text-xs text-ink font-bold mb-2">
+                {t(confirm === "series" ? "event.confirmDeleteSeries" : "event.confirmDeleteOccurrence")}
+              </p>
+              <div className="flex gap-2">
+                <button type="button" onClick={() => setConfirm(null)} disabled={busy !== null} className={`btn-quiet ${actionCls}`}>{t("common.cancel")}</button>
+                <button type="button" onClick={() => removeForGood(confirm)} disabled={busy !== null} className={`btn-danger ${actionCls}`}>
+                  {busy === "delete" ? t("activity.deleting") : confirm === "series" ? t("calendar.deleteAll") : t("calendar.deleteThis")}
+                </button>
+              </div>
             </>
           ) : (
-            <button onClick={() => handleDelete("series")} disabled={busy} className="btn-danger flex-1 py-2 text-sm disabled:opacity-50">{t("common.delete")}</button>
+            <div className="flex gap-2">
+              <button type="button" onClick={loadForEdit} disabled={busy !== null} className={`btn-quiet ${actionCls}`}>{t("common.edit")}</button>
+              {occurrence.recurring ? (
+                <>
+                  <button type="button" onClick={() => { setError(null); setConfirm("occurrence"); }} disabled={busy !== null} className={`btn-danger ${actionCls}`}>{t("calendar.deleteThis")}</button>
+                  <button type="button" onClick={() => { setError(null); setConfirm("series"); }} disabled={busy !== null} className={`btn-danger ${actionCls}`}>{t("calendar.deleteAll")}</button>
+                </>
+              ) : (
+                <button type="button" onClick={deleteWithUndo} disabled={busy !== null} className={`btn-danger ${actionCls}`}>
+                  {busy === "delete" ? t("activity.deleting") : t("common.delete")}
+                </button>
+              )}
+            </div>
           )}
+        </>
+      }
+    >
+      <div className="flex items-start gap-3">
+        <div className="w-1.5 self-stretch rounded-full border border-ink/60" style={{ backgroundColor: meta.color }} />
+        <div className="flex-1 min-w-0">
+          <h2 className="text-base font-extrabold text-ink">{occurrence.category === "birthday" ? "🎂 " : ""}{occurrence.title}</h2>
+          <p className="text-xs text-moss font-semibold mt-0.5">
+            {fmt(occurrence.date, lang, { weekday: "long", day: "numeric", month: "long" })}
+            {!occurrence.allDay && ` · ${occurrence.start.slice(11, 16)}${occurrence.end ? `–${occurrence.end.slice(11, 16)}` : ""}`}
+            {occurrence.recurring && ` · ${t("calendar.repeats")}`}
+          </p>
+          {occurrence.location && <p className="text-xs text-moss font-semibold mt-1">📍 {occurrence.location}</p>}
+          {occurrence.notes && <p className="text-xs text-ink mt-2 whitespace-pre-wrap">{occurrence.notes}</p>}
         </div>
+        <button type="button" onClick={onClose} disabled={busy !== null} aria-label={t("common.close")} className="tap-target text-moss hover:text-ink text-xl leading-none flex-shrink-0 disabled:opacity-40">&times;</button>
+      </div>
+    </Sheet>
+  );
+}
+
+// --- Day rows (week view) ---
+
+type DayData = { events: EventOccurrence[]; workouts: WorkoutItem[]; activities: ActivityItem[] };
+
+/** Weekday + day number down the left edge of a row; opens that day. */
+function DayLabel({ date, isToday, onOpen }: { date: string; isToday: boolean; onOpen: (date: string) => void }) {
+  const lang = useLang();
+  return (
+    <button type="button" onClick={() => onOpen(date)} className="w-11 min-h-11 flex-shrink-0 text-center pt-0.5">
+      <p className={`text-[10px] font-extrabold uppercase ${isToday ? "text-leaf" : "text-sage"}`}>{fmt(date, lang, { weekday: "short" })}</p>
+      {isToday ? (
+        <span className="mx-auto mt-0.5 flex h-8 w-8 items-center justify-center rounded-full bg-brocco border-2 border-ink text-base font-extrabold leading-none tabular-nums text-ink shadow-[2px_2px_0_var(--color-shade)]">
+          {parseLocalDate(date).getDate()}
+        </span>
+      ) : (
+        <p className="text-lg font-extrabold leading-tight tabular-nums text-ink">{parseLocalDate(date).getDate()}</p>
+      )}
+    </button>
+  );
+}
+
+/**
+ * One day as a row. At module level, not inside CalendarView: a component
+ * declared during render is a new type every render, so React threw away and
+ * rebuilt all seven rows (and their chips) each time anything changed.
+ */
+function DaySection({
+  date,
+  compact,
+  data,
+  today,
+  stravaConnected,
+  onOpenDay,
+  onEventTap,
+}: {
+  date: string;
+  compact?: boolean;
+  data: DayData;
+  today: string;
+  stravaConnected: boolean;
+  onOpenDay: (date: string) => void;
+  onEventTap: (e: EventOccurrence) => void;
+}) {
+  const t = useT();
+  const isToday = date === today;
+  const isEmpty = data.events.length === 0 && data.workouts.length === 0 && data.activities.length === 0;
+  // In the week view (compact) the ENTIRE row — chips included — opens that
+  // day's day view: a capture-phase handler claims the tap before the chips'
+  // own actions fire (those all remain one tap away inside the day view).
+  // Elsewhere chips stay interactive and only the row's dead space opens
+  // the day.
+  const rowTap = compact
+    ? {
+        onClickCapture: (e: React.MouseEvent) => {
+          e.preventDefault();
+          e.stopPropagation();
+          onOpenDay(date);
+        },
+      }
+    : {
+        onClick: (e: React.MouseEvent) => {
+          if ((e.target as HTMLElement).closest("a, button")) return;
+          onOpenDay(date);
+        },
+      };
+  if (compact && isEmpty) {
+    return (
+      <div {...rowTap} className={`flex items-center gap-3 py-1.5 cursor-pointer ${isToday ? "bg-sprout/60 rounded-xl border-l-4 border-brocco -mx-2 px-2 py-2" : "opacity-60"}`}>
+        <DayLabel date={date} isToday={isToday} onOpen={onOpenDay} />
+        <div className="flex-1 border-b-2 border-dotted border-shade" />
+      </div>
+    );
+  }
+  const { rows, extras } = reconcileDay(data.workouts, data.activities, today, stravaConnected);
+  return (
+    <div {...rowTap} className={`flex gap-3 py-1.5 cursor-pointer ${isToday ? "bg-sprout/60 rounded-xl border-l-4 border-brocco -mx-2 px-2 py-2" : ""}`}>
+      <DayLabel date={date} isToday={isToday} onOpen={onOpenDay} />
+      <div className="flex-1 min-w-0 space-y-1.5">
+        {data.events.map((e) => <EventChip key={e.occurrenceKey} event={e} onTap={() => onEventTap(e)} />)}
+        {rows.map(({ workout, matched, state }) => (
+          <WorkoutChip key={workout.workoutId} workout={workout} matched={matched} state={state} />
+        ))}
+        {extras.map((a) => <ActivityChip key={a.activityId} activity={a} />)}
+        {!compact && isEmpty && <p className="text-xs text-sage font-semibold py-2">{t("calendar.nothingScheduled")}</p>}
       </div>
     </div>
   );
 }
 
 // --- Main calendar ---
+
+/** What GET /api/events?from=&to= answers with. */
+interface RangeData {
+  events?: EventOccurrence[]; workouts?: WorkoutItem[]; activities?: ActivityItem[]; stravaConnected?: boolean;
+}
+const NO_EVENTS: EventOccurrence[] = [];
+const NO_WORKOUTS: WorkoutItem[] = [];
+const NO_ACTIVITIES: ActivityItem[] = [];
+/** Mutations on any of these redraw the calendar. */
+const CALENDAR_DOMAINS = ["calendar", "plan", "activities"];
 
 export default function CalendarView() {
   // Deep link: /calendar?date=yyyy-MM-dd&view=day. Tapping a session anywhere
@@ -1015,21 +1240,35 @@ export default function CalendarView() {
     linkedView === "day" || linkedView === "week" || linkedView === "month" ? linkedView : "week"
   );
   const [anchor, setAnchor] = useState(
-    linkedDate && /^\d{4}-\d{2}-\d{2}$/.test(linkedDate) ? linkedDate : todayStr()
+    linkedDate && /^\d{4}-\d{2}-\d{2}$/.test(linkedDate) ? linkedDate : localToday()
   );
-  const [events, setEvents] = useState<EventOccurrence[]>([]);
-  const [workouts, setWorkouts] = useState<WorkoutItem[]>([]);
-  const [activities, setActivities] = useState<ActivityItem[]>([]);
-  const [stravaConnected, setStravaConnected] = useState(true);
   const [formOpen, setFormOpen] = useState<EventFormData | null>(null);
   const [detail, setDetail] = useState<EventOccurrence | null>(null);
   // Per-workout depth for the day view. null = the request failed, so the card
   // says so instead of waiting forever.
   const [details, setDetails] = useState<Record<string, WorkoutDetail | null>>({});
   const detailsRequested = useRef<Set<string>>(new Set());
-  const today = todayStr();
+  // Bumped whenever the cached depth is dropped, so it is fetched again even
+  // if the range data underneath did not change (or its refresh failed).
+  const [detailsEpoch, setDetailsEpoch] = useState(0);
+  const today = localToday();
   const t = useT();
   const lang = useLang();
+
+  // The view and day live in the URL too, so Back from an activity (or a
+  // reload) returns to the same page rather than to this week. Written with
+  // replaceState: Next mirrors it into useSearchParams without a navigation,
+  // so nothing remounts or refetches, and the state above — read from the URL
+  // once, on mount — stays the source of truth. The plain default keeps the
+  // plain URL. `query` is a dependency so that a tap on the Calendar tab
+  // (which navigates to the bare path) gets the current page written back.
+  const query = params.toString();
+  useEffect(() => {
+    if (window.location.pathname !== "/calendar") return;
+    const want = view === "week" && anchor === today ? "" : `?view=${view}&date=${anchor}`;
+    if (window.location.search === want) return;
+    window.history.replaceState(null, "", `/calendar${want}`);
+  }, [view, anchor, today, query]);
 
   // Visible range per view
   const [rangeStart, rangeEnd] = useMemo(() => rangeFor(view, anchor), [view, anchor]);
@@ -1041,22 +1280,31 @@ export default function CalendarView() {
     [view, anchor]
   );
 
-  const fetchData = useCallback(() => {
-    fetch(`/api/events?from=${fetchStart}&to=${fetchEnd}`)
-      .then((r) => r.json())
-      .then((d) => { setEvents(d.events || []); setWorkouts(d.workouts || []); setActivities(d.activities || []); setStravaConnected(d.stravaConnected !== false); })
-      .catch(() => {});
-  }, [fetchStart, fetchEnd]);
-
-  useEffect(() => { fetchData(); }, [fetchData]);
+  // keepPrevious: while a newly paged-to range loads, the previous range stays
+  // on screen (it already holds the page just swiped to). A failed load is an
+  // error state below — never an empty calendar.
+  const range = useApi<RangeData>(`/api/events?from=${fetchStart}&to=${fetchEnd}`, {
+    keepPrevious: true,
+    domains: CALENDAR_DOMAINS,
+  });
+  const events = range.data?.events ?? NO_EVENTS;
+  const workouts = range.data?.workouts ?? NO_WORKOUTS;
+  const activities = range.data?.activities ?? NO_ACTIVITIES;
+  const stravaConnected = range.data?.stravaConnected !== false;
 
   // A plan change rewrites targets and reasons, so the cached depth goes too.
-  const refresh = useCallback(() => {
+  // (The range itself refetches through useApi's `domains`.)
+  const dropDetails = useCallback(() => {
     detailsRequested.current.clear();
     setDetails({});
-    fetchData();
-  }, [fetchData]);
-  useDataChanged(["calendar", "plan", "activities"], refresh);
+    setDetailsEpoch((n) => n + 1);
+  }, []);
+  useDataChanged(CALENDAR_DOMAINS, dropDetails);
+  const refreshRange = range.refresh;
+  const refresh = useCallback(() => {
+    dropDetails();
+    void refreshRange();
+  }, [dropDetails, refreshRange]);
 
   // Only the day view shows this much; pulling it for a month of workouts
   // would be dozens of requests nobody looks at.
@@ -1069,12 +1317,11 @@ export default function CalendarView() {
       if (w.date < fetchStart || w.date > fetchEnd) continue;
       if (detailsRequested.current.has(w.workoutId)) continue;
       detailsRequested.current.add(w.workoutId);
-      fetch(`/api/workouts/${w.workoutId}/detail`)
-        .then((r) => (r.ok ? r.json() : null))
-        .then((d: WorkoutDetail | null) => setDetails((prev) => ({ ...prev, [w.workoutId]: d })))
+      apiJson<WorkoutDetail>(`/api/workouts/${w.workoutId}/detail`)
+        .then((d) => setDetails((prev) => ({ ...prev, [w.workoutId]: d })))
         .catch(() => setDetails((prev) => ({ ...prev, [w.workoutId]: null })));
     }
-  }, [view, workouts, fetchStart, fetchEnd]);
+  }, [view, workouts, fetchStart, fetchEnd, detailsEpoch]);
 
   useScreenContext(
     {
@@ -1088,7 +1335,7 @@ export default function CalendarView() {
   );
 
   const byDate = useMemo(() => {
-    const map = new Map<string, { events: EventOccurrence[]; workouts: WorkoutItem[]; activities: ActivityItem[] }>();
+    const map = new Map<string, DayData>();
     const get = (d: string) => {
       if (!map.has(d)) map.set(d, { events: [], workouts: [], activities: [] });
       return map.get(d)!;
@@ -1106,67 +1353,20 @@ export default function CalendarView() {
     setAnchor((a) => shiftAnchor(view, a, delta));
   }, [view]);
 
+  function openDay(date: string) {
+    setAnchor(date);
+    setView("day");
+  }
+
   const headerLabel = useMemo(() => {
     if (view === "day") return fmt(anchor, lang, { weekday: "long", day: "numeric", month: "long" });
     if (view === "week") {
       const ws = startOfWeekStr(anchor);
-      const we = addDaysStr(ws, 6);
+      const we = addDaysIso(ws, 6);
       return `${fmt(ws, lang, { day: "numeric", month: "short" })} – ${fmt(we, lang, { day: "numeric", month: "short" })}`;
     }
     return fmt(startOfMonthStr(anchor), lang, { month: "long", year: "numeric" });
   }, [view, anchor, lang]);
-
-  // --- Day section (used by day + week views) ---
-  function DaySection({ date, compact }: { date: string; compact?: boolean }) {
-    const data = byDate.get(date) || { events: [], workouts: [], activities: [] };
-    const isToday = date === today;
-    const isEmpty = data.events.length === 0 && data.workouts.length === 0 && data.activities.length === 0;
-    // In the week view (compact) the ENTIRE row — chips included — opens that
-    // day's day view: a capture-phase handler claims the tap before the chips'
-    // own actions fire (those all remain one tap away inside the day view).
-    // Elsewhere chips stay interactive and only the row's dead space opens
-    // the day.
-    const openDay = () => {
-      setAnchor(date);
-      setView("day");
-    };
-    const rowTap = compact
-      ? {
-          onClickCapture: (e: React.MouseEvent) => {
-            e.preventDefault();
-            e.stopPropagation();
-            openDay();
-          },
-        }
-      : {
-          onClick: (e: React.MouseEvent) => {
-            if ((e.target as HTMLElement).closest("a, button")) return;
-            openDay();
-          },
-        };
-    if (compact && isEmpty) {
-      return (
-        <div {...rowTap} className={`flex items-center gap-3 py-1.5 cursor-pointer ${isToday ? "bg-sprout/60 rounded-xl border-l-4 border-brocco -mx-2 px-2 py-2" : "opacity-60"}`}>
-          <DayLabel date={date} isToday={isToday} />
-          <div className="flex-1 border-b-2 border-dotted border-shade" />
-        </div>
-      );
-    }
-    const { rows, extras } = reconcileDay(data.workouts, data.activities, today, stravaConnected);
-    return (
-      <div {...rowTap} className={`flex gap-3 py-1.5 cursor-pointer ${isToday ? "bg-sprout/60 rounded-xl border-l-4 border-brocco -mx-2 px-2 py-2" : ""}`}>
-        <DayLabel date={date} isToday={isToday} />
-        <div className="flex-1 min-w-0 space-y-1.5">
-          {data.events.map((e) => <EventChip key={e.occurrenceKey} event={e} onTap={() => setDetail(e)} />)}
-          {rows.map(({ workout, matched, state }) => (
-            <WorkoutChip key={workout.workoutId} workout={workout} matched={matched} state={state} />
-          ))}
-          {extras.map((a) => <ActivityChip key={a.activityId} activity={a} />)}
-          {!compact && isEmpty && <p className="text-xs text-sage font-semibold py-2">{t("calendar.nothingScheduled")}</p>}
-        </div>
-      </div>
-    );
-  }
 
   function renderPage(offset: PageOffset) {
     const pageAnchor = shiftAnchor(view, anchor, offset);
@@ -1180,12 +1380,12 @@ export default function CalendarView() {
           today={today}
           byDate={byDate}
           stravaConnected={stravaConnected}
-          onDayTap={(d) => { setAnchor(d); setView("day"); }}
+          onDayTap={openDay}
         />
       );
     }
     if (view === "week") {
-      const days = Array.from({ length: 7 }, (_, i) => addDaysStr(start, i));
+      const days = Array.from({ length: 7 }, (_, i) => addDaysIso(start, i));
       // Planned vs completed roll-up for the visible week. Running km only —
       // the measure the plan counts volume in (rides and S&C are duration-
       // based and would inflate a km total).
@@ -1226,7 +1426,16 @@ export default function CalendarView() {
           )}
           <div className="divide-y-2 divide-shade/40">
             {days.map((d) => (
-              <DaySection key={d} date={d} compact />
+              <DaySection
+                key={d}
+                date={d}
+                compact
+                data={byDate.get(d) || EMPTY_DAY}
+                today={today}
+                stravaConnected={stravaConnected}
+                onOpenDay={openDay}
+                onEventTap={setDetail}
+              />
             ))}
           </div>
         </div>
@@ -1240,24 +1449,12 @@ export default function CalendarView() {
         today={today}
         details={details}
         onEventTap={setDetail}
+        pending={range.isPrevious}
       />
     );
   }
 
-  function DayLabel({ date, isToday }: { date: string; isToday: boolean }) {
-    return (
-      <button onClick={() => { setAnchor(date); setView("day"); }} className="w-11 flex-shrink-0 text-center pt-0.5">
-        <p className={`text-[10px] font-extrabold uppercase ${isToday ? "text-leaf" : "text-sage"}`}>{fmt(date, lang, { weekday: "short" })}</p>
-        {isToday ? (
-          <span className="mx-auto mt-0.5 flex h-8 w-8 items-center justify-center rounded-full bg-brocco border-2 border-ink text-base font-extrabold leading-none tabular-nums text-ink shadow-[2px_2px_0_var(--color-shade)]">
-            {toDate(date).getDate()}
-          </span>
-        ) : (
-          <p className="text-lg font-extrabold leading-tight tabular-nums text-ink">{toDate(date).getDate()}</p>
-        )}
-      </button>
-    );
-  }
+  const navBtn = "w-11 h-11 flex items-center justify-center text-moss hover:text-ink";
 
   return (
     <main className="min-h-screen max-w-2xl mx-auto px-4 pb-28 md:pb-12 flex flex-col">
@@ -1268,23 +1465,25 @@ export default function CalendarView() {
         <div className="flex sticker rounded-xl p-0.5">
           {(["day", "week", "month"] as ViewMode[]).map((v) => (
             <button
+              type="button"
               key={v}
               onClick={() => setView(v)}
-              className={`px-3 py-1 text-xs rounded-lg capitalize transition-colors font-bold ${view === v ? "bg-brocco text-ink" : "text-sage hover:text-ink"}`}
+              aria-pressed={view === v}
+              className={`tap-target px-3 py-1 text-xs rounded-lg capitalize transition-colors font-bold ${view === v ? "bg-brocco text-ink" : "text-sage hover:text-ink"}`}
             >
               {t(VIEW_KEY[v])}
             </button>
           ))}
         </div>
-        <div className="flex items-center gap-1">
+        <div className="flex items-center -mr-2.5">
           {anchor !== today && (
-            <button onClick={() => setAnchor(today)} className="px-2 py-1 text-xs text-leaf font-bold hover:opacity-70">{t("calendar.today")}</button>
+            <button type="button" onClick={() => setAnchor(today)} className="tap-target px-2 py-1 text-xs text-leaf font-bold hover:opacity-70">{t("calendar.today")}</button>
           )}
-          <button onClick={() => navigate(-1)} aria-label={t("calendar.previous")} className="p-1.5 text-moss hover:text-ink">
-            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M15 19l-7-7 7-7" /></svg>
+          <button type="button" onClick={() => navigate(-1)} aria-label={t("calendar.previous")} className={navBtn}>
+            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M15 19l-7-7 7-7" /></svg>
           </button>
-          <button onClick={() => navigate(1)} aria-label={t("calendar.next")} className="p-1.5 text-moss hover:text-ink">
-            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M9 5l7 7-7 7" /></svg>
+          <button type="button" onClick={() => navigate(1)} aria-label={t("calendar.next")} className={navBtn}>
+            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M9 5l7 7-7 7" /></svg>
           </button>
         </div>
       </div>
@@ -1292,21 +1491,33 @@ export default function CalendarView() {
       <p className="text-sm font-extrabold text-ink mb-2">{headerLabel}</p>
 
       {/* Views */}
-      <SwipePager
-        className="flex-1"
-        pageKey={(o) => `${view}:${shiftAnchor(view, anchor, o)}`}
-        renderPage={renderPage}
-        onSwipe={navigate}
-      />
+      {range.error && !range.data ? (
+        // Couldn't load and nothing cached: say that — an empty week here
+        // would read as "nothing scheduled".
+        <LoadError error={range.error} onRetry={refresh} />
+      ) : !range.data ? (
+        <p className="text-xs text-sage font-semibold py-6 text-center">{t("common.loading")}</p>
+      ) : (
+        <>
+          <StaleStrip error={range.error} fetchedAt={range.fetchedAt} onRetry={refresh} className="mb-2" />
+          <SwipePager
+            className="flex-1"
+            pageKey={(o) => `${view}:${shiftAnchor(view, anchor, o)}`}
+            renderPage={renderPage}
+            onSwipe={navigate}
+          />
+        </>
+      )}
 
-      {/* Add-event FAB (left of the mic) */}
+      {/* Add-event FAB: bottom-right, clear of the tab bar (4rem + safe area)
+          on a phone and of the page edge on desktop. Toasts stack above it. */}
       <button
+        type="button"
         onClick={() => setFormOpen(emptyForm(view === "day" ? anchor : today))}
         aria-label={t("event.add")}
-        className="fixed z-[60] w-12 h-12 rounded-full bg-card border-2 border-ink shadow-[3px_3px_0_var(--color-shade)] hover:bg-ghost active:translate-x-[2px] active:translate-y-[2px] active:shadow-none flex items-center justify-center transition-all"
-        style={{ bottom: "calc(env(safe-area-inset-bottom, 0px) + 4.75rem)", right: "calc(1rem + 4.25rem)" }}
+        className="fixed z-[60] right-4 md:right-6 bottom-[calc(env(safe-area-inset-bottom,0px)+4.75rem)] md:bottom-6 w-12 h-12 rounded-full bg-card border-2 border-ink shadow-[3px_3px_0_var(--color-shade)] hover:bg-ghost active:translate-x-[2px] active:translate-y-[2px] active:shadow-none flex items-center justify-center transition-all"
       >
-        <span className="text-2xl text-ink leading-none">+</span>
+        <span className="text-2xl text-ink leading-none" aria-hidden="true">+</span>
       </button>
 
       {formOpen && (
@@ -1354,10 +1565,10 @@ function MonthDot({ mark }: { mark: MonthMark }) {
 function MonthLegend() {
   const t = useT();
   const entries: { mark: MonthMark; label: string }[] = [
-    { mark: { title: "", color: "#9ccb2e", shape: "done" }, label: t("calendar.legendDone") },
-    { mark: { title: "", color: "#b25b33", shape: "missed" }, label: t("calendar.legendMissed") },
-    { mark: { title: "", color: "#4a90d6", shape: "planned" }, label: t("calendar.legendPlanned") },
-    { mark: { title: "", color: "#a86fd1", shape: "event" }, label: t("calendar.legendEvent") },
+    { mark: { title: "", color: MARK_COLORS.done, shape: "done" }, label: t("calendar.legendDone") },
+    { mark: { title: "", color: MARK_COLORS.missed, shape: "missed" }, label: t("calendar.legendMissed") },
+    { mark: { title: "", color: MARK_COLORS.planned, shape: "planned" }, label: t("calendar.legendPlanned") },
+    { mark: { title: "", color: MARK_COLORS.event, shape: "event" }, label: t("calendar.legendEvent") },
   ];
   return (
     <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 mt-3 pt-3 border-t border-shade">
@@ -1385,7 +1596,7 @@ function MonthGrid({
   rangeEnd: string;
   anchorMonth: string; // yyyy-MM
   today: string;
-  byDate: Map<string, { events: EventOccurrence[]; workouts: WorkoutItem[]; activities: ActivityItem[] }>;
+  byDate: Map<string, DayData>;
   stravaConnected?: boolean;
   onDayTap: (date: string) => void;
 }) {
@@ -1393,7 +1604,7 @@ function MonthGrid({
   const lang = useLang();
   const days: string[] = [];
   let d = rangeStart;
-  while (d <= rangeEnd) { days.push(d); d = addDaysStr(d, 1); }
+  while (d <= rangeEnd) { days.push(d); d = addDaysIso(d, 1); }
   const weeks: string[][] = [];
   for (let i = 0; i < days.length; i += 7) weeks.push(days.slice(i, i + 7));
 
@@ -1412,7 +1623,7 @@ function MonthGrid({
             const reconciled = reconcileDay(data?.workouts || [], data?.activities || [], today, stravaConnected);
             // Colour says WHAT it is, shape and fill say HOW IT WENT. Colour
             // alone was ambiguous: an easy run and a completed session are both
-            // #9ccb2e, intervals and a missed session are both #d9534c — so a
+            // brocco green, intervals and a missed session were both red — so a
             // green dot could mean "done" or "easy run" with no way to tell.
             const items: MonthMark[] = [
               ...(data?.events || []).map((e) => ({
@@ -1423,12 +1634,12 @@ function MonthGrid({
               ...reconciled.rows.map(({ workout, state }) => ({
                 title: `${state === "done" ? "✓ " : state === "missed" ? "✗ " : ""}${workout.title}`,
                 color:
-                  state === "done" ? "#9ccb2e"
-                  : state === "missed" ? "#b25b33"
+                  state === "done" ? MARK_COLORS.done
+                  : state === "missed" ? MARK_COLORS.missed
                   : getWorkoutTypeColor(workout.workoutType),
                 shape: (state === "done" ? "done" : state === "missed" ? "missed" : "planned") as MonthMark["shape"],
               })),
-              ...reconciled.extras.map((a) => ({ title: `✓ ${a.name}`, color: "#9ccb2e", shape: "done" as const })),
+              ...reconciled.extras.map((a) => ({ title: `✓ ${a.name}`, color: MARK_COLORS.done, shape: "done" as const })),
             ];
             const dots = items.slice(0, 4);
             const isToday = date === today;
@@ -1439,7 +1650,7 @@ function MonthGrid({
                 className={`aspect-square md:aspect-[4/5] flex flex-col items-center md:items-stretch justify-start pt-1.5 md:px-1 rounded-xl transition-colors hover:bg-ghost overflow-hidden ${!inMonth ? "opacity-30" : ""}`}
               >
                 <span className={`text-sm w-7 h-7 flex items-center justify-center rounded-full md:self-center flex-shrink-0 tabular-nums ${isToday ? "bg-brocco border-2 border-ink text-ink font-extrabold" : "text-ink font-bold"}`}>
-                  {toDate(date).getDate()}
+                  {parseLocalDate(date).getDate()}
                 </span>
                 {/* Mobile: color dots (cells too small for text) */}
                 <div className="flex gap-0.5 mt-0.5 md:hidden justify-center">

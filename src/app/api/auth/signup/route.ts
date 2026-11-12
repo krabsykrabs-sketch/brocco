@@ -4,12 +4,14 @@ import { hashPassword } from "@/lib/auth";
 import { getSession } from "@/lib/session";
 import { rateLimit, clientIp } from "@/lib/rate-limit";
 import { requestTranslator } from "@/lib/i18n-server";
+import { signupAccessCode } from "@/lib/env";
 
 // Shared access code gate. brocco.run isn't indexed or advertised anywhere,
 // so a simple code handed to friends is deliberate — this is a bouncer for
-// drive-by bots, not a security boundary. Override in env if it ever leaks
-// (Coolify: SIGNUP_ACCESS_CODE).
-const ACCESS_CODE = process.env.SIGNUP_ACCESS_CODE || "brocco2026";
+// drive-by bots, not a security boundary. Set in env (Coolify:
+// SIGNUP_ACCESS_CODE) and change it there if it ever leaks. There is no
+// production fallback: the old default was committed to the repo, so with
+// the variable unset signup is closed rather than open to anyone who read it.
 
 export async function POST(request: NextRequest) {
   const t = requestTranslator(request);
@@ -19,6 +21,14 @@ export async function POST(request: NextRequest) {
     const ip = clientIp(request);
     if (!rateLimit(`signup:${ip}`, 5, 60 * 60 * 1000)) {
       return NextResponse.json({ error: t("api.auth.tooManyAttemptsLater") }, { status: 429 });
+    }
+
+    const expectedCode = signupAccessCode();
+    if (expectedCode === null) {
+      return NextResponse.json(
+        { error: "Sign-up is currently closed. Ask the person who invited you to get in touch with the operator." },
+        { status: 403 }
+      );
     }
 
     const { email, name, password, accessCode } = await request.json();
@@ -37,7 +47,7 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    if (String(accessCode).trim().toLowerCase() !== ACCESS_CODE.toLowerCase()) {
+    if (String(accessCode).trim().toLowerCase() !== expectedCode.toLowerCase()) {
       return NextResponse.json(
         { error: t("api.auth.wrongAccessCode") },
         { status: 400 }
@@ -84,6 +94,7 @@ export async function POST(request: NextRequest) {
     const session = await getSession();
     session.userId = user.id;
     session.email = user.email;
+    session.refreshedAt = Date.now();
     await session.save();
 
     return NextResponse.json({ ok: true, userId: user.id });

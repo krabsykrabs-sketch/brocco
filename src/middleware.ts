@@ -1,17 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getIronSession } from "iron-session";
-import type { SessionData } from "@/lib/session";
-
-const sessionOptions = {
-  password: process.env.SESSION_SECRET!,
-  cookieName: "brocco_session",
-  cookieOptions: {
-    secure: process.env.NODE_ENV === "production",
-    httpOnly: true,
-    sameSite: "lax" as const,
-    maxAge: 60 * 60 * 24 * 7,
-  },
-};
+import { sessionOptions, sessionNeedsRefresh, type SessionData } from "@/lib/session-options";
 
 const PUBLIC_PATHS = [
   "/login", "/signup", "/forgot-password", "/reset-password",
@@ -61,6 +50,22 @@ export async function middleware(request: NextRequest) {
     }
     const loginUrl = new URL("/login", request.url);
     return NextResponse.redirect(loginUrl);
+  }
+
+  // Sliding expiry. The cookie used to be sealed once at login and simply
+  // ran out, logging an every-day user out mid-week. Past half-life (or on a
+  // cookie from before this existed, which has no timestamp) re-seal it onto
+  // this response. Only the timestamp changes: `epoch` is carried over
+  // untouched, so a cookie invalidated by a password/email change is still
+  // rejected by getSession() no matter how often it is re-sealed here.
+  if (sessionNeedsRefresh(session.refreshedAt)) {
+    try {
+      session.refreshedAt = Date.now();
+      await session.save();
+    } catch (err) {
+      // Never fail a request over a cookie refresh; the old one is still valid.
+      console.error("[middleware] session refresh failed:", err);
+    }
   }
 
   return response;

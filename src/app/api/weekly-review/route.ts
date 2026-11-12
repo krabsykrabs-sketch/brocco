@@ -22,6 +22,9 @@ import { generateNumberChecked } from "@/lib/number-guard";
 import { sportProfile, totalMinutes } from "@/lib/sport";
 import { serverTranslator } from "@/lib/i18n-server";
 import { resolveLang, fmtNumber } from "@/lib/i18n";
+import { plannedKmForWeek } from "@/lib/week-plan-km";
+import { describePlannedKm } from "@/lib/planned-km";
+import { quoteUntrusted, cleanUntrusted, proseLanguageLine, UNTRUSTED_LEGEND } from "@/lib/prompt-text";
 
 const anthropic = new Anthropic();
 
@@ -52,7 +55,7 @@ export async function GET(request: NextRequest) {
   if (!profile) return NextResponse.json({ error: t("api.profileNotFound") }, { status: 404 });
 
   const force = new URL(request.url).searchParams.get("force") === "1";
-  // force bypasses both the window AND the cache read — an Opus call on
+  // force bypasses both the window AND the cache read — a model call on
   // every hit. Cap it.
   if (force && !rateLimit(`weekly-review-force:${userId}`, 5, 60 * 60 * 1000)) {
     return NextResponse.json({ error: t("api.weeklyReview.tooManyForced") }, { status: 429 });
@@ -118,7 +121,12 @@ export async function GET(request: NextRequest) {
   const runs = activities.filter((a) => RUN_TYPES.includes(a.activityType));
   const runKm = runs.reduce((s, a) => s + (a.distanceKm ? Number(a.distanceKm) : 0), 0);
   const nonRest = planned.filter((w) => w.workoutType !== "rest");
-  const plannedKm = nonRest.reduce((s, w) => s + (w.targetDistanceKm ? Number(w.targetDistanceKm) : 0), 0);
+  // Planned km by the one shared rule (lib/planned-km.ts): the week's
+  // target when the plan sets one, else the sum of the planned RUNS. This
+  // was the sum of every planned session's distance — bike km included —
+  // and disagreed with the figure the chat context gave for the same week.
+  const plannedWeek = await plannedKmForWeek(userId, reviewWeekStart, planned);
+  const plannedKm = plannedWeek.km;
 
   // The same matcher every other surface uses: consumes activities (a
   // double day needs two), honours skipped/covered status, and keeps
@@ -147,9 +155,11 @@ export async function GET(request: NextRequest) {
   for (const a of activities) {
     const an = a.activityAnalysis as unknown as ActivityAnalysis | null;
     if (!an) continue;
-    if (an.effortVsPlanned === "harder_than_planned") intensityNotes.push(`${a.name}: harder than planned`);
-    if (an.effortVsPlanned === "easier_than_planned") intensityNotes.push(`${a.name}: easier than planned`);
-    if (an.decouplingPct != null && an.decouplingPct >= 8) intensityNotes.push(`${a.name}: high cardiac drift (+${an.decouplingPct}%)`);
+    // Activity names are free text from Strava / the athlete — quoted as data.
+    const name = quoteUntrusted(a.name);
+    if (an.effortVsPlanned === "harder_than_planned") intensityNotes.push(`${name}: harder than planned`);
+    if (an.effortVsPlanned === "easier_than_planned") intensityNotes.push(`${name}: easier than planned`);
+    if (an.decouplingPct != null && an.decouplingPct >= 8) intensityNotes.push(`${name}: high cardiac drift (+${an.decouplingPct}%)`);
   }
 
   // Best run (longest)
@@ -164,15 +174,25 @@ export async function GET(request: NextRequest) {
   if (sp.sessionsBased) {
     dataBlock += `Training (${sp.sport}): ${completed}/${nonRest.length} planned sessions completed; ${activities.length} sessions recorded, ${totalMinutes(activities)} minutes in total${runKm > 0 ? `; plus ${runKm.toFixed(1)}km of running` : ""}.\n`;
   } else {
-    dataBlock += `Running: ${runKm.toFixed(1)}km of ${plannedKm.toFixed(0)}km planned; sessions completed ${completed}/${nonRest.length}.\n`;
+    dataBlock +=
+      plannedWeek.source === "none"
+        ? `Running: ${runKm.toFixed(1)}km (no running km were planned); sessions completed ${completed}/${nonRest.length}.\n`
+        : `Running: ${runKm.toFixed(1)}km of ${describePlannedKm(plannedWeek)}; sessions completed ${completed}/${nonRest.length}.\n`;
   }
   if (missed.length) dataBlock += `Missed: ${missed.join(", ")}.\n`;
   if (unconfirmed.length) dataBlock += `Unconfirmed (no way to auto-detect these — they may have happened; never call them missed): ${unconfirmed.join(", ")}.\n`;
   if (!sp.sessionsBased && longest && Number(longest.distanceKm || 0) > 0) {
-    dataBlock += `Longest run: "${longest.name}" ${Number(longest.distanceKm).toFixed(1)}km${longest.avgPacePerKm ? ` @ ${longest.avgPacePerKm}` : ""}.\n`;
+    dataBlock += `Longest run: ${quoteUntrusted(longest.name)} ${Number(longest.distanceKm).toFixed(1)}km${longest.avgPacePerKm ? ` @ ${longest.avgPacePerKm}` : ""}.\n`;
   }
   if (intensityNotes.length) dataBlock += `Intensity flags: ${intensityNotes.join("; ")}.\n`;
-  dataBlock += `\nNEXT WEEK:\n${renderAgendaText(agendaNext)}`;
+  dataBlock += `\nNEXT WEEK:\n${renderAgendaText({
+    ...agendaNext,
+    events: agendaNext.events.map((e) => ({
+      ...e,
+      title: quoteUntrusted(e.title, 100),
+      location: e.location ? cleanUntrusted(e.location, 80) : e.location,
+    })),
+  })}`;
 
   let content: string | null = null;
   try {
@@ -181,11 +201,11 @@ export async function GET(request: NextRequest) {
     content = await generateNumberChecked(dataBlock, [], "weekly-review", async (correction) => {
       const response = await anthropic.messages.create({
         model: COACH_MODEL,
-        // Opus 5 thinks by default and thinking shares this cap — 400 would
+        // The model thinks by default and thinking shares this cap — 400 would
         // truncate. Low effort: this is templated prose, not coaching strategy.
         max_tokens: 4000,
         output_config: { effort: "low" },
-        system: `You are Brocco, a broccoli ${sp.coachNoun} and life assistant, writing the weekly review shown on the Today screen. 4-6 short sentences, two parts: (1) the week that was — headline numbers, one genuine highlight, one honest observation (missed sessions, intensity discipline) without nagging; (2) next week — the key session, any calendar collisions with training worth flagging, and one concrete focus. Quote only figures that appear in the data — never calculate or estimate distances${sp.sessionsBased ? "; this athlete trains in sessions and minutes, never talk in kilometres unless the data lists running" : ""}. Plain text, no markdown, no greeting, no questions. Direct, warm, specific. A single vegetable flourish is allowed if it earns its place.`,
+        system: `You are Brocco, a broccoli ${sp.coachNoun} and life assistant, writing the weekly review shown on the Today screen. 4-6 short sentences, two parts: (1) the week that was — headline numbers, one genuine highlight, one honest observation (missed sessions, intensity discipline) without nagging; (2) next week — the key session, any calendar collisions with training worth flagging, and one concrete focus. Quote only figures that appear in the data — never calculate or estimate distances${sp.sessionsBased ? "; this athlete trains in sessions and minutes, never talk in kilometres unless the data lists running" : ""}. Plain text, no markdown, no greeting, no questions. Direct, warm, specific. A single vegetable flourish is allowed if it earns its place. ${UNTRUSTED_LEGEND}${proseLanguageLine(profile.language)}`,
         messages: [
           {
             role: "user",

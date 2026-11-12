@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getSession } from "@/lib/session";
 import { prisma } from "@/lib/db";
 import { getValidToken } from "@/lib/strava";
+import { fetchWithTimeout } from "@/lib/fetch-timeout";
 import { serverTranslator } from "@/lib/i18n-server";
 import { resolveLang } from "@/lib/i18n";
 
@@ -28,13 +29,13 @@ export async function POST() {
   // the local unlink (that's exactly the situation a broken connection is in).
   try {
     const token = await getValidToken(session.userId);
-    await fetch("https://www.strava.com/oauth/deauthorize", {
+    await fetchWithTimeout("https://www.strava.com/oauth/deauthorize", {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
       body: `access_token=${encodeURIComponent(token)}`,
     });
   } catch {
-    // Token already invalid — nothing to revoke
+    // Token already invalid, or Strava unreachable — unlink locally regardless
   }
 
   await prisma.userProfile.update({
@@ -46,6 +47,7 @@ export async function POST() {
       stravaTokenExpiresAt: null,
       stravaLastSyncError: null,
       stravaNeedsReconnect: false,
+      stravaSyncClaimedAt: null,
     },
   });
 

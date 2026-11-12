@@ -1,26 +1,25 @@
 "use client";
 
 import { useT, useLang } from "@/app/features-provider";
-import { fmtDate, type Lang } from "@/lib/i18n";
+import { fmtDate, SPEECH_LOCALE, type Lang } from "@/lib/i18n";
 
-import { useState, useEffect, useRef, useCallback } from "react";
+import { useState, useEffect, useRef, useCallback, useSyncExternalStore } from "react";
 import { useRouter } from "next/navigation";
 import { DesktopNavLinks } from "@/app/nav";
+import { LoadError } from "@/app/components/load-state";
 import { ChatMarkdown } from "./markdown";
 import { useLiveSpeech } from "@/lib/live-speech";
-
-interface Message {
-  id: string;
-  role: "user" | "assistant";
-  displayText: string | null;
-  toolNotifications?: ToolNotification[];
-}
-
-interface ToolNotification {
-  type: string;
-  message: string;
-  data?: Record<string, unknown>;
-}
+import { useApi, apiFetch, ApiError, jsonInit } from "@/lib/use-api";
+import { emitToast } from "@/lib/toast";
+import {
+  useChatStream,
+  chatJson,
+  isReplyPending,
+  tailAwaitsReply,
+  type ChatMessage as Message,
+  type ServerMessage,
+  type ToolNotification,
+} from "./use-chat-stream";
 
 interface SessionItem {
   id: string;
@@ -28,6 +27,8 @@ interface SessionItem {
   updatedAt: string;
   messageCount: number;
 }
+
+const noopSubscribe = () => () => {};
 
 function formatTime(iso: string, lang: Lang): string {
   return fmtDate(iso, lang, { day: "numeric", month: "short" });
@@ -73,9 +74,9 @@ function parseStatus(text: string): { cleanText: string; statusType: string | nu
 }
 
 const statusStyles: Record<string, { bg: string; icon: string }> = {
-  question: { bg: "bg-[#faeed8] border-2 border-sun text-ink", icon: "\uD83D\uDFE1" },
+  question: { bg: "bg-sun-soft border-2 border-sun text-ink", icon: "\uD83D\uDFE1" },
   done: { bg: "bg-sprout border-2 border-ink text-ink", icon: "\uD83D\uDFE2" },
-  info: { bg: "bg-[#e3eefa] border-2 border-ink text-ink", icon: "\uD83D\uDD35" },
+  info: { bg: "bg-sky-soft border-2 border-ink text-ink", icon: "\uD83D\uDD35" },
 };
 
 function StatusStrip({ type, text }: { type: string; text: string }) {
@@ -134,13 +135,18 @@ function MessageBubble({ msg }: { msg: Message }) {
 
 function SessionSidebar({
   sessions,
+  error,
+  onRetry,
   currentId,
   open,
   onClose,
   basePath,
   title,
 }: {
-  sessions: SessionItem[];
+  /** null until the list has loaded once. */
+  sessions: SessionItem[] | null;
+  error: ApiError | null;
+  onRetry: () => void;
   currentId: string | null;
   open: boolean;
   onClose: () => void;
@@ -159,28 +165,42 @@ function SessionSidebar({
       )}
       {/* Panel */}
       <div
-        className={`fixed top-0 left-0 h-full w-72 bg-paper border-r-2 border-ink z-50 transform transition-transform ${
+        inert={!open}
+        className={`fixed top-0 left-0 h-full w-72 bg-paper border-r-2 border-ink z-50 flex flex-col transform transition-transform ${
           open ? "translate-x-0" : "-translate-x-full"
         }`}
       >
-        <div className="p-4 border-b-2 border-shade flex items-center justify-between">
+        <div className="safe-top px-4 pb-3 border-b-2 border-shade flex items-center justify-between flex-shrink-0">
           <h2 className="font-extrabold text-sm text-ink">{title}</h2>
-          <button onClick={onClose} className="text-moss hover:text-ink text-lg" aria-label={t("common.close")}>
+          <button type="button" onClick={onClose} className="tap-target text-moss hover:text-ink text-lg leading-none px-1" aria-label={t("common.close")}>
             &times;
           </button>
         </div>
-        <div className="p-2 border-b-2 border-shade">
+        <div className="p-2 border-b-2 border-shade flex-shrink-0">
           <button
+            type="button"
             onClick={() => { router.push(`${basePath}?new=1`); onClose(); }}
-            className="btn-brocco w-full text-left px-3 py-2 text-sm"
+            className="btn-brocco w-full text-left px-3 py-2.5 text-sm"
           >
             {t("chat.newConversation")}
           </button>
         </div>
-        <div className="overflow-y-auto h-[calc(100%-110px)]">
-          {sessions.map((s) => (
+        <div className="overflow-y-auto flex-1 min-h-0">
+          {/* A failed load is not "no conversations". */}
+          {!sessions && error && (
+            <div className="p-3">
+              <LoadError error={error} onRetry={onRetry} compact />
+            </div>
+          )}
+          {!sessions && !error && (
+            <div className="py-8 text-center" role="status" aria-label={t("common.loading")}>
+              <span className="inline-block w-5 h-5 border-2 border-ink/20 border-t-ink rounded-full animate-spin" />
+            </div>
+          )}
+          {sessions?.map((s) => (
             <button
               key={s.id}
+              type="button"
               onClick={() => { router.push(`${basePath}/${s.id}`); onClose(); }}
               className={`w-full text-left px-4 py-3 border-b border-shade hover:bg-ghost transition-colors ${
                 s.id === currentId ? "bg-ghost" : ""
@@ -215,35 +235,45 @@ export default function ChatUI({
   forceNewSession?: boolean;
   mode?: "coach" | "kitchen";
 }) {
-  const router = useRouter();
   const kitchen = mode === "kitchen";
   const t = useT();
+  const lang = useLang();
   const basePath = kitchen ? "/kitchen/chat" : "/chat";
   const sessionsUrl = `/api/chat/sessions${kitchen ? "?type=kitchen" : ""}`;
   const sessionBody = kitchen ? { type: "kitchen" } : {};
+  // No session and nothing to show yet: this mount has to find (or create)
+  // the thread itself.
+  const fresh = !initialSessionId && initialMessages.length === 0;
+
   const [sessionId, setSessionId] = useState<string | null>(initialSessionId);
-  const [messages, setMessages] = useState<Message[]>(initialMessages);
   const [input, setInput] = useState(draftMessage || "");
-  const [sending, setSending] = useState(false);
-  // Set while a dropped stream is being recovered from the session; a
-  // visibilitychange back to "visible" wakes the poll loop immediately.
-  const recoveringRef = useRef(false);
-  const accumulatedRef = useRef("");
-  const wakeRef = useRef<(() => void) | null>(null);
-  useEffect(() => {
-    const onVisible = () => {
-      if (document.visibilityState === "visible" && recoveringRef.current) wakeRef.current?.();
-    };
-    document.addEventListener("visibilitychange", onVisible);
-    return () => document.removeEventListener("visibilitychange", onVisible);
+  // A message that didn't get through comes back to the composer. The
+  // textarea stays editable during a turn, so keep whatever was typed since.
+  const restoreDraft = useCallback((text: string) => {
+    setInput((cur) => (cur.trim() ? `${text}\n${cur}` : text));
   }, []);
-  const [streamingText, setStreamingText] = useState("");
-  const [streamingNotifications, setStreamingNotifications] = useState<ToolNotification[]>([]);
-  const [sessions, setSessions] = useState<SessionItem[]>([]);
+  // The whole turn — lock, SSE, errors, recovery — lives in useChatStream;
+  // the composer, the check-in chip and ?msg= auto-send all go through it.
+  const stream = useChatStream({ initialMessages, onRestoreDraft: restoreDraft });
+  const { messages, streamingText, streamingNotifications, sending, notice } = stream;
+
+  // Finding the thread: "loading" until the session (and, for a continued
+  // thread, its history) is here. A failure is an error with a retry — never
+  // drawn as an empty conversation.
+  const [boot, setBoot] = useState<{ state: "loading" | "ready" | "error"; error: ApiError | null }>({
+    state: fresh && !autoMessage ? "loading" : "ready",
+    error: null,
+  });
+  const [bootAttempt, setBootAttempt] = useState(0);
+  // The opener takes a few seconds to generate; until the server has
+  // answered (with one, or with "none due") the thread isn't known to be empty.
+  const [openerPending, setOpenerPending] = useState(false);
+
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [recording, setRecording] = useState(false);
   const [transcribing, setTranscribing] = useState(false);
-  const [micSupported, setMicSupported] = useState(false);
+  const micSupported = useSyncExternalStore(noopSubscribe, () => !!window.MediaRecorder, () => false);
+  const shellRef = useRef<HTMLDivElement>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const scrollBoxRef = useRef<HTMLDivElement>(null);
   // Follow the live stream only while the user is at the bottom. Scrolling up
@@ -251,20 +281,30 @@ export default function ChatUI({
   const pinnedRef = useRef(true);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const micStreamRef = useRef<MediaStream | null>(null);
+  const micStartingRef = useRef(false);
+  // Set when the recording is being thrown away (message sent mid-dictation).
+  const discardRecordingRef = useRef(false);
+  const goneRef = useRef(false);
   const audioChunksRef = useRef<Blob[]>([]);
   // Text in the composer before dictation started — live words append to it.
   const baseInputRef = useRef("");
+  const autoSentRef = useRef(false);
 
   // Live word-by-word feedback while recording (Whisper still does the
   // real transcription on stop; this is what makes dictation feel alive).
-  const liveSpeech = useLiveSpeech((text) => {
+  const onLiveText = useCallback((text: string) => {
     setInput(baseInputRef.current ? `${baseInputRef.current} ${text}` : text);
-  });
-
-  // Detect MediaRecorder support
-  useEffect(() => {
-    setMicSupported(typeof window !== "undefined" && !!window.MediaRecorder);
   }, []);
+  const liveSpeech = useLiveSpeech(onLiveText, { locale: SPEECH_LOCALE[lang] });
+
+  // Sidebar list: cached, revalidated on focus, a failure is an error.
+  const sessionList = useApi<{ sessions: SessionItem[] }>(sessionsUrl);
+  const refreshSessions = sessionList.refresh;
+  useEffect(() => {
+    // A thread was just created here — the cached list doesn't have it yet.
+    if (sessionId && sessionId !== initialSessionId) void refreshSessions();
+  }, [sessionId, initialSessionId, refreshSessions]);
 
   // Auto-grow the composer whenever its value changes — after the DOM has
   // the new value, so scrollHeight is measured on the real content. (The
@@ -280,30 +320,84 @@ export default function ChatUI({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [input]);
 
+  // Leaving the screen mid-dictation must not leave the microphone open (the
+  // OS keeps showing its recording indicator until every track is stopped).
+  useEffect(() => {
+    goneRef.current = false;
+    return () => {
+      goneRef.current = true;
+      const recorder = mediaRecorderRef.current;
+      mediaRecorderRef.current = null;
+      if (recorder) {
+        recorder.ondataavailable = null;
+        recorder.onstop = null; // nothing to transcribe into any more
+        recorder.onerror = null;
+        try { if (recorder.state !== "inactive") recorder.stop(); } catch { /* already stopped */ }
+      }
+      micStreamRef.current?.getTracks().forEach((track) => track.stop());
+      micStreamRef.current = null;
+    };
+  }, []);
+
   async function toggleRecording() {
     if (recording) {
       // Stop recording — MediaRecorder.onstop will handle transcription
       mediaRecorderRef.current?.stop();
       return;
     }
+    if (micStartingRef.current) return; // permission prompt still open
+    micStartingRef.current = true;
+
+    let mic: MediaStream | null = null;
+    // Every way out of a recording goes through here: the tracks are what
+    // holds the microphone, not the recorder.
+    const releaseMic = () => {
+      mic?.getTracks().forEach((track) => track.stop());
+      if (micStreamRef.current === mic) micStreamRef.current = null;
+    };
 
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const recorder = new MediaRecorder(stream, {
+      mic = await navigator.mediaDevices.getUserMedia({ audio: true });
+      if (goneRef.current) {
+        // The screen was left while the permission prompt was up.
+        releaseMic();
+        return;
+      }
+      micStreamRef.current = mic;
+      const recorder = new MediaRecorder(mic, {
         mimeType: MediaRecorder.isTypeSupported("audio/webm") ? "audio/webm" : "audio/mp4",
       });
       mediaRecorderRef.current = recorder;
       audioChunksRef.current = [];
+      discardRecordingRef.current = false;
 
       recorder.ondataavailable = (e) => {
         if (e.data.size > 0) audioChunksRef.current.push(e.data);
       };
 
+      recorder.onerror = () => {
+        // The recorder died (device unplugged, OS took the mic). `stop` may
+        // or may not follow, so finish here and keep the live words.
+        recorder.onstop = null;
+        releaseMic();
+        mediaRecorderRef.current = null;
+        setRecording(false);
+        liveSpeech.stop();
+        emitToast({ text: t("chat.micUnavailable"), kind: "error" });
+      };
+
       recorder.onstop = async () => {
         // Stop all tracks to release mic
-        stream.getTracks().forEach((t) => t.stop());
+        releaseMic();
+        mediaRecorderRef.current = null;
         setRecording(false);
         const liveText = liveSpeech.stop();
+
+        if (discardRecordingRef.current) {
+          // Sent mid-dictation: those words are already on their way.
+          discardRecordingRef.current = false;
+          return;
+        }
 
         const chunks = audioChunksRef.current;
         if (chunks.length === 0) return;
@@ -311,26 +405,30 @@ export default function ChatUI({
         const blob = new Blob(chunks, { type: recorder.mimeType });
         setTranscribing(true);
 
+        // The live transcript covers for Whisper when it comes back empty or
+        // the request fails; with neither, say so instead of doing nothing.
+        const fallBackToLive = (failure: string | null) => {
+          const base = baseInputRef.current;
+          if (liveText) setInput(base ? `${base} ${liveText}` : liveText);
+          else if (failure) emitToast({ text: failure, kind: "error" });
+        };
+
         try {
           const form = new FormData();
           form.append("audio", blob, `recording.${recorder.mimeType.includes("webm") ? "webm" : "mp4"}`);
 
-          const res = await fetch("/api/voice/transcribe", { method: "POST", body: form });
-          const base = baseInputRef.current;
+          const res = await apiFetch("/api/voice/transcribe", { method: "POST", body: form });
+          const data: { text?: string; error?: string } | null = await res.json().catch(() => null);
           if (res.ok) {
-            const { text } = await res.json();
-            // Whisper is the source of truth; the live transcript covers
-            // for it when it comes back empty or the request fails.
-            const finalText = (text as string)?.trim() || liveText;
+            // Whisper is the source of truth.
+            const finalText = (data?.text || "").trim() || liveText;
+            const base = baseInputRef.current;
             if (finalText) setInput(base ? `${base} ${finalText}` : finalText);
-          } else if (liveText) {
-            setInput(base ? `${base} ${liveText}` : liveText);
+          } else if (res.status !== 401) {
+            fallBackToLive(data?.error || t("chat.transcribeFailed"));
           }
         } catch {
-          if (liveText) {
-            const base = baseInputRef.current;
-            setInput(base ? `${base} ${liveText}` : liveText);
-          }
+          fallBackToLive(t("chat.transcribeFailed"));
         } finally {
           setTranscribing(false);
           inputRef.current?.focus();
@@ -341,8 +439,15 @@ export default function ChatUI({
       recorder.start();
       liveSpeech.start();
       setRecording(true);
-    } catch {
-      // Mic permission denied or unavailable
+    } catch (e) {
+      // Permission refused, no microphone, or no usable recording format.
+      releaseMic();
+      mediaRecorderRef.current = null;
+      const name = e instanceof DOMException ? e.name : "";
+      const denied = name === "NotAllowedError" || name === "SecurityError";
+      emitToast({ text: t(denied ? "chat.micDenied" : "chat.micUnavailable"), kind: "error" });
+    } finally {
+      micStartingRef.current = false;
     }
   }
 
@@ -364,361 +469,192 @@ export default function ChatUI({
     pinnedRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
   }, []);
 
-  // Load sessions for sidebar
+  // On-screen keyboard. iOS (and current Android Chrome) lay the keyboard
+  // OVER the page: the layout viewport — and with it 100dvh — keeps its
+  // size, only the visual viewport shrinks, and the composer ends up
+  // underneath. While the keyboard is up, size the chat to the visual
+  // viewport and move it to where that viewport sits; hand control back to
+  // CSS the moment it closes.
   useEffect(() => {
-    fetch(sessionsUrl)
-      .then((r) => r.json())
-      .then((data) => setSessions(data.sessions || []))
-      .catch(() => {});
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sessionId]);
+    const vv = window.visualViewport;
+    const el = shellRef.current;
+    if (!vv || !el) return;
+    let applied = false;
+    const apply = () => {
+      // Pinch-zoom shrinks the visual viewport too — that is not a keyboard.
+      const keyboardUp = vv.scale <= 1.01 && window.innerHeight - vv.height > 120;
+      if (keyboardUp) {
+        el.style.height = `${vv.height}px`;
+        el.style.top = `${Math.max(0, vv.pageTop - el.offsetTop)}px`;
+        applied = true;
+        if (pinnedRef.current) messagesEndRef.current?.scrollIntoView({ block: "nearest" });
+      } else if (applied) {
+        el.style.height = "";
+        el.style.top = "";
+        applied = false;
+      }
+    };
+    apply();
+    vv.addEventListener("resize", apply);
+    vv.addEventListener("scroll", apply);
+    return () => {
+      vv.removeEventListener("resize", apply);
+      vv.removeEventListener("scroll", apply);
+      el.style.height = "";
+      el.style.top = "";
+    };
+  }, []);
+
+  // One session request per mount, shared by the boot effect and a send
+  // that beats it: two parallel POSTs could each create a thread.
+  const sessionPromiseRef = useRef<Promise<{ id: string; reused?: boolean }> | null>(null);
+  function openSession(): Promise<{ id: string; reused?: boolean }> {
+    if (!sessionPromiseRef.current) {
+      // ?msg= hand-offs and the sidebar's "New conversation" start a fresh
+      // thread; otherwise the live one is continued.
+      const forceNew = fresh && (forceNewSession || !!autoMessage);
+      const request = chatJson<{ id: string; reused?: boolean }>(
+        "/api/chat/sessions",
+        jsonInit("POST", forceNew ? { forceNew: true, ...sessionBody } : sessionBody),
+      ).then((data) => {
+        setSessionId(data.id);
+        window.history.replaceState(null, "", `${basePath}/${data.id}`);
+        return data;
+      });
+      // A failed attempt must not be remembered — the next send or retry asks again.
+      request.catch(() => {
+        if (sessionPromiseRef.current === request) sessionPromiseRef.current = null;
+      });
+      sessionPromiseRef.current = request;
+    }
+    return sessionPromiseRef.current;
+  }
 
   async function ensureSession(): Promise<string> {
     if (sessionId) return sessionId;
-
-    const res = await fetch("/api/chat/sessions", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(sessionBody) });
-    const data = await res.json();
-    setSessionId(data.id);
-    window.history.replaceState(null, "", `${basePath}/${data.id}`);
-    // Opener is already fetched in the effect below
-    return data.id;
+    return (await openSession()).id;
   }
 
-  // Auto-send Brocco opener for new general sessions
-  // Or auto-send a pre-filled message if autoMessage is set
+  // Find the thread on arrival: auto-send a handed-over message, or continue
+  // the live conversation (history, a reply still in flight, the opener) —
+  // or, for a thread opened by id, pick up a reply that is still being written.
   useEffect(() => {
-    if (initialSessionId || initialMessages.length > 0) return;
+    if (!fresh) {
+      // Left mid-reply and came back: the thread ends on the user's message.
+      if (initialSessionId && tailAwaitsReply(initialMessages)) void stream.resumePending(initialSessionId);
+      return;
+    }
+
+    if (autoMessage) {
+      // Once per mount, whatever re-runs the effect: sending is not idempotent.
+      if (autoSentRef.current) return;
+      autoSentRef.current = true;
+      void stream.send(autoMessage, ensureSession);
+      return;
+    }
 
     let cancelled = false;
     async function initSession() {
+      let sid: string;
       try {
-        if (autoMessage) {
-          // Create a new session and auto-send the pre-filled message
-          const res = await fetch("/api/chat/sessions", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ forceNew: true, ...sessionBody }) });
-          const data = await res.json();
+        // Continue the live thread — or, from the sidebar button, start a new one
+        const data = await openSession();
+        if (cancelled) return;
+        sid = data.id;
+
+        let replyPending = false;
+        if (data.reused) {
+          // Load the existing messages of the continued thread
+          const sess = await chatJson<{ messages?: ServerMessage[] }>(`/api/chat/sessions/${sid}`, { cache: "no-store" });
           if (cancelled) return;
-          setSessionId(data.id);
-          window.history.replaceState(null, "", `${basePath}/${data.id}`);
-
-          // Send the pre-filled message
-          const chatRes = await fetch("/api/chat", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ message: autoMessage, sessionId: data.id }),
-          });
-          if (cancelled || !chatRes.ok) return;
-
-          const reader = chatRes.body?.getReader();
-          if (!reader) return;
-          const decoder = new TextDecoder();
-          let accumulated = "";
-          const notifications: ToolNotification[] = [];
-
-          // Add user message
-          setMessages([{
-            id: `user-${Date.now()}`,
-            role: "user",
-            displayText: autoMessage,
-          }]);
-
-          let buffer = "";
-          while (true) {
-            const { done, value } = await reader.read();
-            if (done) break;
-            // SSE frames can straddle chunk boundaries. Splitting each chunk in
-            // isolation drops any frame that got cut in half — which the `done`
-            // frame now can be, since it carries the corrected message text.
-            buffer += decoder.decode(value, { stream: true });
-            const pending = buffer.split("\n");
-            buffer = pending.pop() ?? "";
-            for (const line of pending) {
-              if (!line.startsWith("data: ")) continue;
-              try {
-                const d = JSON.parse(line.slice(6));
-                if (d.text) {
-                  accumulated += d.text;
-                  setStreamingText(accumulated);
-                }
-                if (d.tool) {
-                  notifications.push(d.tool as ToolNotification);
-                  setStreamingNotifications([...notifications]);
-                }
-                if (d.done) {
-                  // finalText arrives when the server corrected the status
-                  // marker (a [STATUS:done] on a turn that changed nothing).
-                  const finalText = (d.finalText as string) ?? accumulated;
-                  setMessages(prev => [...prev, {
-                    id: `assistant-${Date.now()}`,
-                    role: "assistant",
-                    displayText: finalText || null,
-                    toolNotifications: notifications.length > 0 ? notifications : undefined,
-                  }]);
-                  setStreamingText("");
-                  setStreamingNotifications([]);
-                }
-              } catch { /* skip */ }
-            }
-          }
-        } else {
-          // Continue the live thread — or, from the sidebar button, start a new one
-          const res = await fetch("/api/chat/sessions", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(forceNewSession ? { forceNew: true, ...sessionBody } : sessionBody) });
-          const data = await res.json();
-          if (cancelled) return;
-          setSessionId(data.id);
-          window.history.replaceState(null, "", `${basePath}/${data.id}`);
-
-          if (data.reused) {
-            // Load existing messages from today's session
-            const sessRes = await fetch(`/api/chat/sessions/${data.id}`);
-            if (cancelled) return;
-            if (sessRes.ok) {
-              const sessData = await sessRes.json();
-              const existingMsgs = (sessData.messages || [])
-                .filter((m: { role: string }) => m.role === "user" || m.role === "assistant")
-                .map((m: { id: string; role: string; displayText: string | null }) => ({
-                  id: m.id,
-                  role: m.role as "user" | "assistant",
-                  displayText: m.displayText,
-                }));
-              if (existingMsgs.length > 0) setMessages(existingMsgs);
-            }
-          }
-
-          // The training-analysis opener belongs to the coach chat only.
-          if (kitchen) return;
-
-          // Ask the server for an opener. The server holds the gate (one
-          // analysis per day, plus a fresh one when a new workout has landed
-          // since the last) and answers { skipped: true } otherwise — no
-          // client-side/localStorage trigger tracking, so phone and desktop
-          // stay in sync.
-          const openerRes = await fetch("/api/chat/opener", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ sessionId: data.id }),
-          });
-          if (cancelled) return;
-          if (openerRes.ok) {
-            const d = await openerRes.json();
-            if (d.opener) {
-              setMessages((prev) => [
-                ...prev,
-                { id: `opener-${Date.now()}`, role: "assistant" as const, displayText: d.opener },
-              ]);
-            }
-          }
+          const rows = sess.messages || [];
+          stream.loadHistory(rows);
+          // Returned while the last message is still being answered: wait
+          // for that reply rather than asking for an opener on top of it.
+          replyPending = isReplyPending(rows);
+          if (replyPending) void stream.resumePending(sid, rows);
         }
+        setBoot({ state: "ready", error: null });
+
+        // The training-analysis opener belongs to the coach chat only.
+        if (kitchen || replyPending) return;
+      } catch (e) {
+        // 401: apiFetch is already redirecting to /login.
+        if (!cancelled && !(e instanceof ApiError && e.status === 401)) {
+          setBoot({ state: "error", error: e instanceof ApiError ? e : new ApiError("", 0) });
+        }
+        return;
+      }
+
+      // Ask the server for an opener. The server holds the gate (one
+      // analysis per day, plus a fresh one when a new workout has landed
+      // since the last) and answers { skipped: true } otherwise — no
+      // client-side/localStorage trigger tracking, so phone and desktop
+      // stay in sync.
+      setOpenerPending(true);
+      try {
+        const d = await chatJson<{ opener?: string }>("/api/chat/opener", jsonInit("POST", { sessionId: sid }));
+        // appendOpener drops it if the user has started a turn meanwhile.
+        if (!cancelled && d.opener) stream.appendOpener(d.opener);
       } catch {
         // Non-critical, user can still type
+      } finally {
+        if (!cancelled) setOpenerPending(false);
       }
     }
-    initSession();
+    void initSession();
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [bootAttempt]);
 
-  /**
-   * The phone locked or the user switched apps mid-reply: the browser cut
-   * the stream, but the server keeps generating and persists the reply.
-   * Poll the session until that reply appears (or the request evidently
-   * never arrived), instead of showing "Something went wrong".
-   */
-  async function recoverReply(sid: string, sentText: string, partial: string): Promise<boolean> {
-    recoveringRef.current = true;
-    setStreamingText(`${partial ? partial + "\n\n" : ""}_${t("chat.reconnecting")}_`);
-    const deadline = Date.now() + 150_000;
-    let sawUserMessage = false;
-    try {
-      while (Date.now() < deadline) {
-        // Wait 2.5s, or until the app becomes visible again.
-        await new Promise<void>((resolve) => {
-          const timer = setTimeout(resolve, 2500);
-          wakeRef.current = () => { clearTimeout(timer); resolve(); };
-        });
-        wakeRef.current = null;
-        if (document.visibilityState !== "visible") continue; // don't burn the battery in the background
-        try {
-          const res = await fetch(`/api/chat/sessions/${sid}`, { cache: "no-store" });
-          if (!res.ok) continue;
-          const data = await res.json();
-          const msgs = (data.messages || []) as Array<{ id: string; role: string; displayText: string | null; createdAt: string }>;
-          let userIdx = -1;
-          for (let i = msgs.length - 1; i >= 0; i--) {
-            if (msgs[i].role === "user" && (msgs[i].displayText || "").trim() === sentText) { userIdx = i; break; }
-          }
-          if (userIdx < 0) {
-            // Not stored yet: either still in flight or it never reached the
-            // server. Give it a couple of rounds, then hand the text back.
-            if (sawUserMessage) return false;
-            if (Date.now() > deadline - 135_000) return false;
-            continue;
-          }
-          sawUserMessage = true;
-          const reply = msgs.slice(userIdx + 1).find((m) => m.role === "assistant" && (m.displayText || "").trim());
-          if (reply) {
-            setMessages((prev) => [...prev, { id: reply.id, role: "assistant", displayText: reply.displayText }]);
-            setStreamingText("");
-            setStreamingNotifications([]);
-            return true;
-          }
-        } catch {
-          // transient — poll again
-        }
-      }
-      return false;
-    } finally {
-      recoveringRef.current = false;
-      wakeRef.current = null;
-    }
+  function retryBoot() {
+    setBoot({ state: "loading", error: null });
+    setBootAttempt((n) => n + 1);
   }
 
-  async function handleSend(preset?: unknown) {
+  function handleSend(preset?: unknown) {
     // Called from onClick (event) or with a preset string (check-in chip).
-    const text = (typeof preset === "string" ? preset : input).trim();
-    if (!text || sending) return;
+    const fromComposer = typeof preset !== "string";
+    const text = (fromComposer ? input : (preset as string)).trim();
+    // isBusy is the synchronous lock — `sending` only catches up on the next
+    // render, which a fast double tap can beat.
+    if (!text || stream.isBusy()) return;
 
-    // Stop recording if active
+    // Stop recording if active. What was dictated is in the composer already
+    // (live words); transcribing it again would put it back after sending.
     if (recording) {
+      discardRecordingRef.current = fromComposer && liveSpeech.supported;
       mediaRecorderRef.current?.stop();
     }
 
-    setInput("");
-    // Reset textarea height after clearing
-    if (inputRef.current) inputRef.current.style.height = "auto";
-    setSending(true);
-    setStreamingText("");
-    setStreamingNotifications([]);
+    // The chip sends its own text — a half-written draft stays put.
+    if (fromComposer) setInput("");
 
-    // Add user message optimistically. Sending always re-pins: your own
-    // message (and the reply) should come into view even if you had
-    // scrolled up beforehand.
+    // Sending always re-pins: your own message (and the reply) should come
+    // into view even if you had scrolled up beforehand.
     pinnedRef.current = true;
-    const userMsg: Message = {
-      id: `temp-${Date.now()}`,
-      role: "user",
-      displayText: text,
-    };
-    setMessages((prev) => [...prev, userMsg]);
-
-    let sid: string | null = null;
-    let completed = false; // the done frame arrived — nothing to recover
-    try {
-      sid = await ensureSession();
-
-      const res = await fetch("/api/chat", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ message: text, sessionId: sid }),
-      });
-
-      if (!res.ok) {
-        throw new Error("Chat request failed");
-      }
-
-      const reader = res.body?.getReader();
-      if (!reader) throw new Error("No stream");
-
-      const decoder = new TextDecoder();
-      let accumulated = "";
-      accumulatedRef.current = "";
-      const notifications: ToolNotification[] = [];
-
-      let buffer = "";
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-
-        // SSE frames can straddle chunk boundaries. Splitting each chunk in
-        // isolation drops any frame that got cut in half — which the `done`
-        // frame now can be, since it carries the corrected message text.
-        buffer += decoder.decode(value, { stream: true });
-        const lines = buffer.split("\n");
-        buffer = lines.pop() ?? "";
-
-        for (const line of lines) {
-          if (!line.startsWith("data: ")) continue;
-          const jsonStr = line.slice(6);
-          try {
-            const data = JSON.parse(jsonStr);
-            if (data.text) {
-              accumulated += data.text;
-              accumulatedRef.current = accumulated;
-              setStreamingText(accumulated);
-            }
-            if (data.tool) {
-              notifications.push(data.tool as ToolNotification);
-              setStreamingNotifications([...notifications]);
-            }
-            if (data.done) {
-              completed = true;
-              // finalText arrives when the server corrected the status marker
-              // (a [STATUS:done] on a turn that changed nothing).
-              const finalText = (data.finalText as string) ?? accumulated;
-              setMessages((prev) => [
-                ...prev,
-                {
-                  id: `assistant-${Date.now()}`,
-                  role: "assistant",
-                  displayText: finalText || null,
-                  toolNotifications: notifications.length > 0 ? notifications : undefined,
-                },
-              ]);
-              setStreamingText("");
-              setStreamingNotifications([]);
-            }
-            if (data.error) {
-              setMessages((prev) => [
-                ...prev,
-                {
-                  id: `error-${Date.now()}`,
-                  role: "assistant",
-                  displayText: `${t("chat.errorPrefix")} ${data.error}`,
-                },
-              ]);
-              setStreamingText("");
-              setStreamingNotifications([]);
-            }
-          } catch {
-            // Skip malformed JSON
-          }
-        }
-      }
-    } catch (err) {
-      // A cut connection is the common case on a phone (screen off, app
-      // switch) — the reply is usually sitting in the session already.
-      const recovered = completed ? true : sid ? await recoverReply(sid, text, accumulatedRef.current) : false;
-      if (!recovered) {
-        setMessages((prev) => [
-          ...prev,
-          {
-            id: `error-${Date.now()}`,
-            role: "assistant",
-            displayText: t("chat.replyLost"),
-          },
-        ]);
-        setInput(text); // hand the message back for a one-tap resend
-        console.error("chat send failed:", err);
-      }
-      setStreamingText("");
-      setStreamingNotifications([]);
-    } finally {
-      setSending(false);
-      inputRef.current?.focus();
-    }
+    void stream.send(text, ensureSession);
   }
 
   // Enter inserts a newline (default textarea behavior).
   // Send only via the green send button.
 
+  const threadEmpty = messages.length === 0 && !streamingText && streamingNotifications.length === 0;
+
   return (
-    <div className="flex flex-col h-[calc(100vh-3.5rem)] md:h-screen max-w-2xl mx-auto">
+    <div
+      ref={shellRef}
+      className="relative flex flex-col h-[calc(100vh-3.5rem)] max-md:supports-[height:100dvh]:h-[calc(100dvh-3.5rem)] md:h-screen max-w-2xl mx-auto"
+    >
       {/* Header */}
       <header className="safe-top flex items-center justify-between px-4 pb-2 border-b-2 border-ink/10 flex-shrink-0 bg-cream/95 backdrop-blur-sm">
         <div className="flex items-center gap-3">
           <button
-            onClick={() => setSidebarOpen(true)}
-            className="text-moss hover:text-ink text-lg"
+            type="button"
+            onClick={() => { setSidebarOpen(true); void refreshSessions(); }}
+            className="tap-target text-moss hover:text-ink text-lg leading-none px-1"
             title={t("chat.conversations")}
+            aria-label={t("chat.conversations")}
           >
             &#9776;
           </button>
@@ -734,7 +670,9 @@ export default function ChatUI({
 
       {/* Sidebar */}
       <SessionSidebar
-        sessions={sessions}
+        sessions={sessionList.data?.sessions ?? null}
+        error={sessionList.error}
+        onRetry={() => void refreshSessions()}
         currentId={sessionId}
         open={sidebarOpen}
         onClose={() => setSidebarOpen(false)}
@@ -743,22 +681,27 @@ export default function ChatUI({
       />
 
       {/* Messages */}
-      <div ref={scrollBoxRef} onScroll={handleScroll} className="flex-1 overflow-y-auto px-4 py-4">
-        {messages.length === 0 && !streamingText && (
-          <div className="text-center py-16">
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img src="/icons/icon-192.png" alt="" className="w-16 h-16 mx-auto mb-4 rounded-full border-2 border-ink" />
-            {kitchen ? (
-              <>
-                <p className="text-sm font-bold text-ink">{t("chat.cooking")}</p>
-                <p className="text-xs text-moss font-semibold mt-1 max-w-xs mx-auto">
-                  {t("chat.cookingSub")}
-                </p>
-              </>
-            ) : (
+      <div ref={scrollBoxRef} onScroll={handleScroll} className="flex-1 min-h-0 overflow-y-auto px-4 py-4">
+        {/* Couldn't reach the thread — say so, never show it as empty. */}
+        {boot.state === "error" && threadEmpty && <LoadError error={boot.error} onRetry={retryBoot} />}
+
+        {boot.state !== "error" && threadEmpty && (
+          boot.state === "loading" || openerPending ? (
+            <div className="text-center py-16" role="status" aria-label={t("common.loading")}>
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img src="/icons/icon-192.png" alt="" className="w-16 h-16 mx-auto mb-4 rounded-full border-2 border-ink" />
               <span className="inline-block w-6 h-6 border-2 border-ink/20 border-t-ink rounded-full animate-spin" />
-            )}
-          </div>
+            </div>
+          ) : !sending && (
+            <div className="sticker max-w-xs mx-auto mt-10 px-5 py-6 text-center">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img src="/icons/icon-192.png" alt="" className="w-16 h-16 mx-auto mb-3 rounded-full border-2 border-ink" />
+              <p className="text-sm font-extrabold text-ink">{kitchen ? t("chat.cooking") : t("chat.emptyTitle")}</p>
+              <p className="text-xs text-moss font-semibold mt-1">
+                {kitchen ? t("chat.cookingSub") : t("chat.emptySub")}
+              </p>
+            </div>
+          )
         )}
 
         {messages.map((msg) => (
@@ -805,6 +748,21 @@ export default function ChatUI({
 
       {/* Input */}
       <div className="safe-bottom px-4 pt-3 border-t-2 border-ink bg-paper flex-shrink-0">
+        {/* Why the last message wasn't accepted (rate limit, offline, …) —
+            the server's own words; the text itself is back in the box. */}
+        {notice && (
+          <div role="alert" className="flex items-start gap-2 bg-clay-soft border-2 border-clay rounded-xl px-3 py-2 mb-2">
+            <p className="text-xs font-bold text-clay flex-1 min-w-0">{notice}</p>
+            <button
+              type="button"
+              onClick={stream.clearNotice}
+              aria-label={t("common.close")}
+              className="tap-target text-clay font-extrabold text-sm leading-none px-1 flex-shrink-0"
+            >
+              &times;
+            </button>
+          </div>
+        )}
         {!kitchen && (
           <div className="flex gap-2 mb-2">
             {/* The daily numbers used to arrive unasked as the opener; now
@@ -813,47 +771,52 @@ export default function ChatUI({
               type="button"
               onClick={() => handleSend(t("chat.weekCheckinMsg"))}
               disabled={sending}
-              className="text-xs font-extrabold px-3 py-1.5 rounded-full border-2 border-ink bg-sprout disabled:opacity-40"
+              className="tap-target text-xs font-extrabold px-3 py-1.5 rounded-full border-2 border-ink bg-sprout disabled:opacity-40"
             >
               {t("chat.weekCheckin")}
             </button>
           </div>
         )}
         <div className="flex gap-2 items-end">
+          {/* Never disabled while a reply streams: disabling blurs it, which
+              drops the iOS keyboard mid-conversation. Only Send is locked. */}
           <textarea
             ref={inputRef}
             value={input}
             onChange={(e) => setInput(e.target.value)}
             placeholder={recording ? (liveSpeech.supported ? t("chat.listening") : t("chat.listeningNoLive")) : kitchen ? t("chat.kitchenPlaceholder") : t("chat.placeholder")}
+            aria-label={kitchen ? t("chat.kitchenPlaceholder") : t("chat.placeholder")}
             rows={1}
             readOnly={recording}
             className={`field flex-1 resize-none ${recording ? "border-clay!" : ""}`}
             style={{ height: "auto", maxHeight: "200px", overflow: "auto" }}
-            disabled={sending}
           />
           {micSupported && (
             <button
+              type="button"
               onClick={toggleRecording}
-              disabled={sending || transcribing}
+              disabled={transcribing}
               className={`p-2.5 flex-shrink-0 ${
                 recording
                   ? "btn-danger animate-pulse"
                   : transcribing
-                  ? "bg-[#faeed8] border-2 border-sun rounded-xl text-ink"
+                  ? "bg-sun-soft border-2 border-sun rounded-xl text-ink"
                   : "btn-brocco"
               } disabled:opacity-40 disabled:cursor-not-allowed`}
               title={recording ? t("chat.stopRecording") : transcribing ? t("chat.transcribing") : t("chat.voiceInput")}
+              aria-label={recording ? t("chat.stopRecording") : transcribing ? t("chat.transcribing") : t("chat.voiceInput")}
             >
               {transcribing ? (
                 <span className="inline-block w-5 h-5 border-2 border-ink/20 border-t-ink rounded-full animate-spin" />
               ) : (
-                <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 11a7 7 0 01-7 7m0 0a7 7 0 01-7-7m7 7v4m-4 0h8M12 3a3 3 0 00-3 3v4a3 3 0 006 0V6a3 3 0 00-3-3z" />
                 </svg>
               )}
             </button>
           )}
           <button
+            type="button"
             onClick={handleSend}
             disabled={sending || !input.trim()}
             aria-label={t("chat.send")}
@@ -862,7 +825,7 @@ export default function ChatUI({
             {sending ? (
               <span className="inline-block w-5 h-5 border-2 border-ink/20 border-t-ink rounded-full animate-spin" />
             ) : (
-              <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 12h14M12 5l7 7-7 7" />
               </svg>
             )}

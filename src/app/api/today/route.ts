@@ -36,10 +36,12 @@ export async function GET() {
     if (!features.calendar) agenda.events = [];
 
     // --- Today's actual activities (to mark the workout as done) ---
+    // Half-open [00:00, next 00:00): "<= 23:59" dropped anything that
+    // started in the day's last minute (Strava times carry seconds).
     const dayStart = todayDate;
-    const dayEnd = parseWall(`${today}T23:59`);
+    const dayEndExclusive = addDaysWall(todayDate, 1);
     const todayActivities = await prisma.activity.findMany({
-      where: { userId, startDateLocal: { gte: dayStart, lte: dayEnd } },
+      where: { userId, startDateLocal: { gte: dayStart, lt: dayEndExclusive } },
       orderBy: { startDateLocal: "asc" },
       select: {
         id: true, name: true, activityType: true, distanceKm: true,
@@ -75,7 +77,7 @@ export async function GET() {
         select: { id: true, title: true, date: true, activityType: true, workoutType: true, status: true, targetDurationMin: true },
       }),
       prisma.activity.findMany({
-        where: { userId, startDateLocal: { gte: lookbackStart, lte: parseWall(`${wallDateString(lookbackEnd)}T23:59`) } },
+        where: { userId, startDateLocal: { gte: lookbackStart, lt: addDaysWall(lookbackEnd, 1) } },
         select: { activityType: true, startDateLocal: true },
       }),
     ]);
@@ -107,7 +109,7 @@ export async function GET() {
       }),
       prisma.plannedWorkout.findMany({
         where: { plan: { userId, status: "active" }, date: { gte: weekStart, lte: weekEnd } },
-        select: { weekNumber: true, workoutType: true, activityType: true, targetDistanceKm: true, date: true },
+        select: { weekNumber: true, workoutType: true, activityType: true, targetDistanceKm: true, date: true, status: true },
       }),
       prisma.plan.findFirst({
         where: { userId, status: "active" },
@@ -134,8 +136,11 @@ export async function GET() {
     for (const w of nonRest) {
       const wDate = wallDateString(w.date);
       if (wDate > today) continue;
+      // The STORED status, as the plan tab and calendar pass it: a session
+      // ticked off by hand ("Done" on an undetectable climb) has no activity
+      // to match and was never counted here while every other screen did.
       const { outcome } = workoutOutcome(
-        { dateStr: wDate, activityType: w.activityType, workoutType: w.workoutType, status: "planned" },
+        { dateStr: wDate, activityType: w.activityType, workoutType: w.workoutType, status: w.status },
         weekByDay,
         today,
         usedWeek

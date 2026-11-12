@@ -3,9 +3,11 @@
 import { useEffect } from "react";
 import { usePathname } from "next/navigation";
 import { emitDataChanged } from "@/lib/capture-context";
+import { localToday } from "@/lib/local-date";
+import { apiFetch } from "@/lib/use-api";
 
 const STORAGE_KEY = "brocco_strava_sync_date";
-const HIDDEN_ON = ["/login", "/signup", "/legal"];
+const HIDDEN_ON = ["/login", "/signup", "/legal", "/forgot-password", "/reset-password"];
 
 /**
  * Fires once per app load, throttled to once per local calendar day.
@@ -19,11 +21,13 @@ export function StravaAutoSync() {
   useEffect(() => {
     if (HIDDEN_ON.some((p) => pathname.startsWith(p))) return;
 
-    const todayStr = new Date().toISOString().slice(0, 10);
+    // LOCAL calendar day — the UTC date flips at 01:00/02:00 in Europe, which
+    // made the first open after midnight skip the sync it was owed.
+    const todayStr = localToday();
     if (localStorage.getItem(STORAGE_KEY) === todayStr) return;
 
     let cancelled = false;
-    fetch("/api/strava/auto-sync")
+    apiFetch("/api/strava/auto-sync")
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
         if (cancelled || !data) return;

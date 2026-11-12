@@ -4,6 +4,7 @@ import { useState } from "react";
 import { FEATURES_CHANGED_EVENT, useT } from "@/app/features-provider";
 import { LANGUAGES, LANGUAGE_NAMES, detectLang, type Lang } from "@/lib/i18n";
 import TimezonePicker from "@/app/timezone-picker";
+import { apiFetch } from "@/lib/use-api";
 
 /**
  * First-run sheet on Today: language, main sport, timezone (+ Strava).
@@ -48,7 +49,7 @@ export default function OnboardingSheet({ onDone }: { onDone: () => void }) {
   async function chooseLanguage(next: Lang) {
     setLangChoice(next);
     try {
-      const res = await fetch("/api/profile", {
+      const res = await apiFetch("/api/profile", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ language: next }),
@@ -66,7 +67,7 @@ export default function OnboardingSheet({ onDone }: { onDone: () => void }) {
     setSaving(true);
     setError(false);
     try {
-      const res = await fetch("/api/profile", {
+      const res = await apiFetch("/api/profile", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ timezone, primarySport: sport, language: lang, onboardingCompleted: true }),
@@ -95,7 +96,7 @@ export default function OnboardingSheet({ onDone }: { onDone: () => void }) {
   return (
     <div className="fixed inset-0 z-[90] flex items-end md:items-center justify-center" role="dialog" aria-modal="true" aria-labelledby="onboarding-title">
       <div className="absolute inset-0 bg-ink/40" />
-      <div className="relative w-full md:max-w-lg bg-paper border-2 border-ink rounded-t-2xl md:rounded-2xl md:shadow-[4px_4px_0_var(--color-shade)] h-[92vh] md:h-auto md:max-h-[92vh] flex flex-col safe-bottom">
+      <div className="relative w-full md:max-w-lg bg-paper border-2 border-ink rounded-t-2xl md:rounded-2xl md:shadow-[4px_4px_0_var(--color-shade)] h-[92dvh] md:h-auto md:max-h-[92dvh] flex flex-col safe-bottom">
         {/* Header + progress */}
         <div className="px-5 pt-5 pb-3 flex-shrink-0">
           <div className="flex items-center gap-3 mb-3">
@@ -183,7 +184,7 @@ export default function OnboardingSheet({ onDone }: { onDone: () => void }) {
                     type="button"
                     onClick={handleConnectStrava}
                     disabled={saving}
-                    className="inline-flex items-center gap-2 px-5 py-2.5 bg-[#FC4C02] hover:bg-[#e04400] disabled:opacity-60 text-cream font-bold border-2 border-ink rounded-xl shadow-[2px_2px_0_var(--color-shade)] transition-colors text-sm"
+                    className="inline-flex items-center gap-2 px-5 py-2.5 bg-strava hover:bg-strava-press disabled:opacity-60 text-cream font-bold border-2 border-ink rounded-xl shadow-[2px_2px_0_var(--color-shade)] transition-colors text-sm"
                   >
                     <svg viewBox="0 0 24 24" className="w-5 h-5 fill-current" aria-hidden="true">
                       <path d="M15.387 17.944l-2.089-4.116h-3.065L15.387 24l5.15-10.172h-3.066m-7.008-5.599l2.836 5.598h4.172L10.463 0l-7 13.828h4.169" />

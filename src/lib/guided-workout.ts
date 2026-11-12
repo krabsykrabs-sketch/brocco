@@ -526,6 +526,102 @@ export const PRESET_WORKOUTS: PresetSource[] = [
       },
     ],
   },
+  // --- Second shelf. No notes: the player speaks and shows each exercise's
+  // standing cue (src/lib/exercise-guide) when the workout doesn't bring its own.
+  {
+    key: "warmup",
+    titleKey: "preset.warmupTitle",
+    focusKey: "preset.focusWarmUp",
+    emoji: "🌅",
+    descriptionKey: "preset.warmupDesc",
+    blocks: [
+      {
+        labelKey: "preset.blockDrills",
+        rounds: 2,
+        restBetweenRoundsSec: 20,
+        exercises: [
+          timed("preset.exLegSwings", "leg-swings", 20, 5, undefined, "left"),
+          timed("preset.exLegSwings", "leg-swings", 20, 5, undefined, "right"),
+          timed("preset.exWalkingKneeHugs", "walking-knee-hugs", 25, 5),
+          timed("preset.exHipCircles", "hip-circles", 20, 5),
+          timed("preset.exHighKnees", "high-knees", 20, 10),
+          timed("preset.exButtKicks", "butt-kicks", 20, 10),
+          timed("preset.exASkips", "a-skips", 20, 10),
+        ],
+      },
+    ],
+  },
+  {
+    key: "legs",
+    titleKey: "preset.legsTitle",
+    focusKey: "preset.focusLegs",
+    emoji: "🦵",
+    descriptionKey: "preset.legsDesc",
+    warmupSec: 90,
+    cooldownSec: 60,
+    blocks: [
+      {
+        labelKey: "preset.blockCircuit",
+        rounds: 3,
+        restBetweenRoundsSec: 60,
+        exercises: [
+          timed("preset.exSplitSquat", "split-squat", 35, 10, undefined, "left"),
+          timed("preset.exSplitSquat", "split-squat", 35, 15, undefined, "right"),
+          timed("preset.exSingleLegDeadlift", "single-leg-deadlift", 35, 10, undefined, "left"),
+          timed("preset.exSingleLegDeadlift", "single-leg-deadlift", 35, 15, undefined, "right"),
+          timed("preset.exSingleLegCalfRaise", "single-leg-calf-raise", 30, 5, undefined, "left"),
+          timed("preset.exSingleLegCalfRaise", "single-leg-calf-raise", 30, 15, undefined, "right"),
+          timed("preset.exWallSit", "wall-sit", 40, 20),
+        ],
+      },
+    ],
+  },
+  {
+    key: "plyo",
+    titleKey: "preset.plyoTitle",
+    focusKey: "preset.focusPower",
+    emoji: "🐇",
+    descriptionKey: "preset.plyoDesc",
+    warmupSec: 120,
+    cooldownSec: 60,
+    blocks: [
+      {
+        labelKey: "preset.blockCircuit",
+        rounds: 3,
+        restBetweenRoundsSec: 60,
+        exercises: [
+          // Short work, long rest: plyometrics train stiffness, not fatigue.
+          timed("preset.exPogoHops", "pogo-hops", 20, 30),
+          timed("preset.exSkaterJumps", "skater-jumps", 20, 30),
+          timed("preset.exJumpSquats", "jump-squats", 15, 35),
+          timed("preset.exBounding", "bounding", 15, 35),
+        ],
+      },
+    ],
+  },
+  {
+    key: "posture",
+    titleKey: "preset.postureTitle",
+    focusKey: "preset.focusPosture",
+    emoji: "🪽",
+    descriptionKey: "preset.postureDesc",
+    warmupSec: 45,
+    cooldownSec: 45,
+    blocks: [
+      {
+        labelKey: "preset.blockCircuit",
+        rounds: 3,
+        restBetweenRoundsSec: 40,
+        exercises: [
+          timed("preset.exArmCircles", "arm-circles", 20, 5),
+          timed("preset.exYtwRaises", "ytw-raises", 35, 15),
+          timed("preset.exPushUpPlus", "push-up-plus", 30, 15),
+          timed("preset.exBirdDog", "bird-dog", 40, 15),
+          timed("preset.exSupermanHold", "superman-hold", 25, 15),
+        ],
+      },
+    ],
+  },
 ];
 
 /**

@@ -4,11 +4,9 @@ import { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import { flattenSegments, type WorkoutDefinition, type Segment } from "@/lib/guided-workout";
 import { emitToast } from "@/lib/toast";
 import { emitDataChanged } from "@/lib/capture-context";
-import { artPathFor, artViewsFor, type ArtViewKey } from "@/lib/exercise-art";
-
-const VIEW_KEY: Record<ArtViewKey, "art.viewTop" | "art.viewFront" | "art.viewSide" | "art.viewBack"> = {
-  top: "art.viewTop", front: "art.viewFront", side: "art.viewSide", back: "art.viewBack",
-};
+import { guideFor } from "@/lib/exercise-guide";
+import ExerciseVisual, { hasExerciseVisual } from "./exercise-visual";
+import HowToSheet from "./how-to-sheet";
 import { useT, useLang } from "@/app/features-provider";
 import { localeFor } from "@/lib/i18n";
 import FlowStage from "./flow-stage";
@@ -125,11 +123,24 @@ export default function WorkoutPlayer({ title, definition, workoutId, onExit }: 
   const seg = segments[idx];
   const isTimed = seg?.seconds != null;
   const segLabel = seg?.label ?? "";
-  // A picture of the position beats a sentence you have to read mid-effort.
-  const artSrc = seg?.kind === "work" ? artPathFor(seg.label, seg.art) : null;
-  // Poses one drawing can't carry (which leg crosses which) come with a second
-  // perspective; both are shown, captioned, so the athlete never has to guess.
-  const artViews = seg?.kind === "work" ? artViewsFor(seg.label, seg.art) : [];
+  // The exercise on screen: the one being done, or — during "Get ready" and
+  // every rest — the one that comes NEXT. Rest is when there is time to look
+  // at a picture; showing it only once the clock is running is what sent
+  // people off to search for the exercise mid-workout.
+  const upcoming = useMemo(() => {
+    for (let j = idx + 1; j < segments.length; j++) if (segments[j].kind === "work") return segments[j];
+    return null;
+  }, [segments, idx]);
+  const shown = seg?.kind === "work" ? seg : upcoming;
+  const shownHasVisual = !!shown && hasExerciseVisual(shown.label, shown.art);
+  // A bare interval timer ("Work") has neither picture nor how-to: nothing to preview.
+  const shownIsExercise = !!shown && (shownHasVisual || !!guideFor(shown.label, shown.art, lang));
+  // The how-to sheet (tap the picture). Opening it pauses the clock.
+  const [howTo, setHowTo] = useState(false);
+  const resumeAfterHowToRef = useRef(false);
+  // Exercises whose cue has been spoken — once is coaching, every round is nagging.
+  const cuedRef = useRef<Set<string>>(new Set());
+  const reportedRef = useRef<Set<string>>(new Set());
 
   // Restore audio prefs
   useEffect(() => {
@@ -211,7 +222,12 @@ export default function WorkoutPlayer({ title, definition, workoutId, onExit }: 
         return;
       }
       if (s.kind === "work") {
-        speak(s.reps != null ? `${s.label}, ${s.reps} ${t("common.reps")}` : `${s.label}, ${s.seconds}`);
+        const amount = s.reps != null ? `${s.label}, ${s.reps} ${t("common.reps")}` : `${s.label}, ${s.seconds}`;
+        // First time an exercise comes up, say how to do it: the workout's
+        // own note if it has one, otherwise the exercise's standing cue.
+        const cue = cuedRef.current.has(s.label) ? "" : s.note || guideFor(s.label, s.art, lang)?.cue || "";
+        cuedRef.current.add(s.label);
+        speak(cue ? `${amount}. ${cue}` : amount);
       } else if (s.kind === "rest") {
         speak(s.nextUp ? `${t("player.rest")}. ${t("player.next")}: ${s.nextUp}` : t("player.rest"));
       } else if (s.kind === "warmup") {
@@ -220,8 +236,22 @@ export default function WorkoutPlayer({ title, definition, workoutId, onExit }: 
         speak(t("workout.coolDown"));
       }
     },
-    [speak, t, yoga]
+    [speak, t, yoga, lang]
   );
+
+  // An exercise we have no picture for is a gap in the library — tell the
+  // server (once per exercise per session) so it shows up on the to-draw list.
+  useEffect(() => {
+    if (!seg || seg.kind !== "work" || hasExerciseVisual(seg.label, seg.art)) return;
+    // Bare interval timers ("Work") aren't exercises.
+    if (seg.label === t("workout.workLabel") || reportedRef.current.has(seg.label)) return;
+    reportedRef.current.add(seg.label);
+    fetch("/api/exercise-feedback", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ kind: "missing", name: seg.label, art: seg.art ?? null }),
+    }).catch(() => {});
+  }, [seg, t]);
 
   // --- Wake lock ---
   useEffect(() => {
@@ -331,6 +361,19 @@ export default function WorkoutPlayer({ title, definition, workoutId, onExit }: 
       endTimeRef.current = Date.now() + Math.max(pausedRemainingRef.current, 0);
       setPaused(false);
     }
+  }
+
+  function openHowTo() {
+    if (!shown) return;
+    resumeAfterHowToRef.current = !paused && isTimed;
+    if (!paused && isTimed) togglePause();
+    setHowTo(true);
+  }
+
+  function closeHowTo() {
+    setHowTo(false);
+    if (resumeAfterHowToRef.current && paused) togglePause();
+    resumeAfterHowToRef.current = false;
   }
 
   // Auto-log the finished session (activity + history row). The philosophy
@@ -542,11 +585,12 @@ export default function WorkoutPlayer({ title, definition, workoutId, onExit }: 
             pct={segPct / 100}
             elapsedSec={seg.seconds != null ? seg.seconds - remaining : 0}
             showBreath={breathOn}
-            artSrc={artSrc} artViews={artViews}
+            shown={shown}
+            onOpenGuide={openHowTo}
             t={t}
           />
         ) : (
-        <div className="sticker-lg relative overflow-hidden w-full max-w-sm px-6 py-8">
+        <div className="sticker-lg relative overflow-hidden w-full max-w-sm px-6 py-5">
           <div
             className={`absolute inset-y-0 left-0 ${KIND_FILL[seg.kind]} transition-all`}
             style={{ width: `${segPct}%` }}
@@ -556,25 +600,36 @@ export default function WorkoutPlayer({ title, definition, workoutId, onExit }: 
             <h1 className="text-3xl md:text-4xl font-extrabold text-ink mb-1">
               {segLabel}
             </h1>
-            {artViews.length > 1 ? (
-              <div className="flex items-end justify-center gap-4 mt-1">
-                {artViews.map((v) => (
-                  <figure key={v.src} className="flex flex-col items-center m-0">
-                    {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img src={v.src} alt="" className="w-24 h-24 md:w-32 md:h-32 object-contain" />
-                    <figcaption className="text-[10px] text-sage font-bold mt-0.5">{v.view === "primary" ? "" : t(VIEW_KEY[v.view])}</figcaption>
-                  </figure>
-                ))}
-              </div>
-            ) : artSrc ? (
-              /* eslint-disable-next-line @next/next/no-img-element */
-              <img src={artSrc} alt="" className="w-28 h-28 md:w-36 md:h-36 object-contain mt-1" />
-            ) : null}
-            {seg.note && <p className="text-sm text-moss font-semibold mb-4 max-w-xs">{seg.note}</p>}
+            {shown && shownIsExercise && seg.kind !== "work" && (
+              <p className="label-xs mt-2">{t("player.upNext")}: <span className="text-ink">{shown.label}</span></p>
+            )}
+            {shown && shownIsExercise && (
+              <button
+                type="button"
+                onClick={openHowTo}
+                className="mt-1 rounded-2xl focus-visible:outline-2 focus-visible:outline-ink"
+                aria-label={`${t("guide.open")}: ${shown.label}`}
+              >
+                {shownHasVisual ? (
+                  <ExerciseVisual
+                    name={shown.label}
+                    art={shown.art}
+                    className={seg.kind === "work" ? "w-60 h-52 md:w-72 md:h-60" : "w-48 h-40 md:w-56 md:h-48"}
+                  />
+                ) : (
+                  <span className="btn-quiet inline-block px-4 py-2 text-xs">{t("guide.howTo")}</span>
+                )}
+              </button>
+            )}
+            {/* The workout's own note, else the exercise's standing cue — always one line of "how". */}
+            {(() => {
+              const line = seg.kind === "work" ? seg.note || guideFor(seg.label, seg.art, lang)?.cue : seg.note;
+              return line ? <p className="text-sm text-moss font-semibold mb-2 max-w-xs">{line}</p> : null;
+            })()}
 
             {isTimed ? (
               <>
-                <p className="font-mono font-extrabold tabular-nums leading-none my-6 text-ink" style={{ fontSize: "clamp(4rem, 20vw, 7rem)" }}>
+                <p className="font-mono font-extrabold tabular-nums leading-none my-3 text-ink" style={{ fontSize: "clamp(3.25rem, 17vw, 6rem)" }}>
                   {fmt(remaining)}
                 </p>
                 {seg.kind === "rest" && (
@@ -587,8 +642,8 @@ export default function WorkoutPlayer({ title, definition, workoutId, onExit }: 
                 )}
               </>
             ) : (
-              <div className="my-6 flex flex-col items-center gap-5">
-                <p className="font-extrabold leading-none text-ink" style={{ fontSize: "clamp(4rem, 18vw, 6rem)" }}>
+              <div className="my-3 flex flex-col items-center gap-4">
+                <p className="font-extrabold leading-none text-ink" style={{ fontSize: "clamp(3.25rem, 16vw, 5.5rem)" }}>
                   {seg.reps} <span className="text-3xl text-moss">{t("common.reps")}</span>
                 </p>
                 <button
@@ -603,7 +658,7 @@ export default function WorkoutPlayer({ title, definition, workoutId, onExit }: 
         </div>
         )}
 
-        {seg.nextUp && seg.nextUp !== seg.label && (
+        {seg.kind === "work" && seg.nextUp && seg.nextUp !== seg.label && (
           <p className="text-sm text-sage font-bold mt-4">
             {t("player.next")}: <span className="text-ink">{seg.nextUp}</span>
           </p>
@@ -700,6 +755,10 @@ export default function WorkoutPlayer({ title, definition, workoutId, onExit }: 
             </div>
           </div>
         </div>
+      )}
+
+      {howTo && shown && (
+        <HowToSheet name={shown.label} art={shown.art} note={shown.note} onClose={closeHowTo} />
       )}
 
       {/* Quit confirmation */}

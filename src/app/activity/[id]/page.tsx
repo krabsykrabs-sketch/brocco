@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState } from "react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import type { ActivityAnalysis } from "@/lib/heart-rate-analysis";
@@ -8,6 +8,10 @@ import type { StravaLap } from "@/lib/strava";
 import { getWorkoutTypeColor } from "@/lib/categories";
 import { useT, useFmt } from "@/app/features-provider";
 import type { DictKey } from "@/lib/dict";
+import { useApi, apiFetch } from "@/lib/use-api";
+import { LoadError, StaleStrip } from "@/app/components/load-state";
+import { formatDuration, formatPace, activityTypeLabel, workoutTypeLabel } from "@/lib/format";
+import { ZONE_COLORS } from "@/lib/chart-colors";
 import { emitToast } from "@/lib/toast";
 import { emitDataChanged } from "@/lib/capture-context";
 import ActivityMenu from "../activity-menu";
@@ -60,20 +64,6 @@ interface ActivityDetail {
   matchedWorkout: MatchedWorkout | null;
 }
 
-function formatDuration(mins: number, t: (key: DictKey) => string): string {
-  const h = Math.floor(mins / 60);
-  const m = Math.round(mins % 60);
-  const hu = t("history.hoursShort");
-  const mu = t("history.minutesShort");
-  return h > 0 ? `${h}${hu} ${m}${mu}` : `${m}${mu}`;
-}
-
-function formatPace(seconds: number): string {
-  const m = Math.floor(seconds / 60);
-  const s = seconds % 60;
-  return `${m}:${s.toString().padStart(2, "0")}/km`;
-}
-
 function Stat({ label, value }: { label: string; value: string | number }) {
   return (
     <div>
@@ -116,7 +106,7 @@ function LapsTable({ laps }: { laps: StravaLap[] }) {
             return (
               <tr key={l.lapIndex} className={`border-b border-shade ${isWork ? "text-ink font-bold" : "text-moss"}`}>
                 <td className="py-1.5 pr-3">
-                  {isWork && <span className="text-[#e8813c] mr-1">▸</span>}
+                  {isWork && <span className="text-ember mr-1">▸</span>}
                   {l.name || l.lapIndex}
                 </td>
                 <td className="py-1.5 px-3 text-right font-mono">
@@ -202,11 +192,11 @@ function SplitsTable({ splits }: { splits: Split[] }) {
 }
 
 const ZONE_META: Array<{ key: keyof NonNullable<ActivityAnalysis["zones"]>; label: DictKey; color: string }> = [
-  { key: "z1Pct", label: "activity.z1", color: "#99a17e" },
-  { key: "z2Pct", label: "activity.z2", color: "#9ccb2e" },
-  { key: "z3Pct", label: "activity.z3", color: "#e0b23c" },
-  { key: "z4Pct", label: "activity.z4", color: "#e8813c" },
-  { key: "z5Pct", label: "activity.z5", color: "#d9534c" },
+  { key: "z1Pct", label: "activity.z1", color: ZONE_COLORS[0] },
+  { key: "z2Pct", label: "activity.z2", color: ZONE_COLORS[1] },
+  { key: "z3Pct", label: "activity.z3", color: ZONE_COLORS[2] },
+  { key: "z4Pct", label: "activity.z4", color: ZONE_COLORS[3] },
+  { key: "z5Pct", label: "activity.z5", color: ZONE_COLORS[4] },
 ];
 
 function ZoneBar({ zones }: { zones: NonNullable<ActivityAnalysis["zones"]> }) {
@@ -233,8 +223,8 @@ function ZoneBar({ zones }: { zones: NonNullable<ActivityAnalysis["zones"]> }) {
 }
 
 const EFFORT_BADGE: Record<string, { label: DictKey; className: string }> = {
-  harder_than_planned: { label: "activity.harderThanPlanned", className: "bg-[#faeed8] border-2 border-sun text-ink" },
-  easier_than_planned: { label: "activity.easierThanPlanned", className: "bg-[#e3eefa] border-2 border-ink text-ink" },
+  harder_than_planned: { label: "activity.harderThanPlanned", className: "bg-sun-soft border-2 border-sun text-ink" },
+  easier_than_planned: { label: "activity.easierThanPlanned", className: "bg-sky-soft border-2 border-ink text-ink" },
 };
 
 function EffortSegmentsTable({ segments }: { segments: ActivityAnalysis["effortSegments"] }) {
@@ -288,8 +278,8 @@ function IntensitySection({
     setAnalyzing(true);
     setError(null);
     try {
-      const res = await fetch(`/api/activities/${activityId}/analyze`, { method: "POST" });
-      const data = await res.json();
+      const res = await apiFetch(`/api/activities/${activityId}/analyze`, { method: "POST" });
+      const data = await res.json().catch(() => ({}));
       if (res.ok) {
         onAnalyzed(data.analysis);
       } else {
@@ -374,55 +364,53 @@ export default function ActivityDetailPage() {
   const params = useParams();
   const router = useRouter();
   const id = params.id as string;
-  const [activity, setActivity] = useState<ActivityDetail | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(false);
+  const { data, error, loading, fetchedAt, refresh, mutate } = useApi<{ activity: ActivityDetail }>(
+    `/api/activities/${id}`,
+    { domains: ["activities"] },
+  );
+  const activity = data?.activity ?? null;
+  const setActivity = (next: ActivityDetail) => mutate({ activity: next });
   const [sheet, setSheet] = useState<"edit" | "delete" | null>(null);
 
-  useEffect(() => {
-    fetch(`/api/activities/${id}`)
-      .then((r) => {
-        if (!r.ok) throw new Error();
-        return r.json();
-      })
-      .then((d) => setActivity(d.activity))
-      .catch(() => setError(true))
-      .finally(() => setLoading(false));
-  }, [id]);
-
-  if (loading) {
+  if (!activity) {
     return (
       <main className="min-h-screen max-w-2xl mx-auto px-4 py-6">
-        <div className="text-moss text-center py-12 font-semibold">{t("common.loading")}</div>
+        {error && !loading ? (
+          // Only a real 404 says "not found" — a dropped connection is not a
+          // missing activity.
+          <LoadError
+            error={error}
+            onRetry={refresh}
+            notFound={
+              <div className="text-center py-12">
+                <p className="text-moss font-semibold mb-4">{t("activity.notFound")}</p>
+                <Link href="/history" className="text-leaf font-bold hover:underline text-sm">
+                  {t("activity.backToHistory")}
+                </Link>
+              </div>
+            }
+          />
+        ) : (
+          <div className="text-moss text-center py-12 font-semibold">{t("common.loading")}</div>
+        )}
       </main>
     );
   }
 
-  if (error || !activity) {
-    return (
-      <main className="min-h-screen max-w-2xl mx-auto px-4 py-6">
-        <div className="text-center py-12">
-          <p className="text-moss font-semibold mb-4">{t("activity.notFound")}</p>
-          <Link href="/history" className="text-leaf font-bold hover:underline text-sm">
-            {t("activity.backToHistory")}
-          </Link>
-        </div>
-      </main>
-    );
-  }
-
-  const dateStr = fmt.date(activity.startDateLocal, {
+  // startDateLocal is the athlete's wall clock stored in a UTC field: format
+  // it as written (wallDate/wallTime), never in the device timezone.
+  const dateStr = fmt.wallDate(activity.startDateLocal, {
     weekday: "long",
     day: "numeric",
     month: "long",
     year: "numeric",
   });
-  const timeStr = fmt.time(activity.startDateLocal);
+  const timeStr = fmt.wallTime(activity.startDateLocal);
 
   const mw = activity.matchedWorkout;
 
   async function handleDelete() {
-    const res = await fetch(`/api/activities/${activity!.id}`, { method: "DELETE" }).catch(() => null);
+    const res = await apiFetch(`/api/activities/${activity!.id}`, { method: "DELETE" }).catch(() => null);
     const data = res ? await res.json().catch(() => ({})) : {};
     if (!res?.ok) {
       emitToast({ text: data.error || t("activity.deleteFailed"), kind: "error" });
@@ -436,6 +424,8 @@ export default function ActivityDetailPage() {
 
   return (
     <main className="min-h-screen max-w-2xl mx-auto px-4 py-6 pb-24">
+      <StaleStrip error={error} fetchedAt={fetchedAt} onRetry={refresh} className="mb-4" />
+
       {/* Header */}
       <div className="flex items-center justify-between mb-6">
         <Link
@@ -450,7 +440,7 @@ export default function ActivityDetailPage() {
               href={`https://www.strava.com/activities/${activity.stravaId}`}
               target="_blank"
               rel="noopener noreferrer"
-              className="text-sm text-[#FC4C02] font-bold hover:underline"
+              className="text-sm text-strava font-bold hover:underline"
             >
               {t("activity.viewOnStrava")}
             </a>
@@ -463,7 +453,7 @@ export default function ActivityDetailPage() {
       <div className="mb-6">
         <h1 className="text-xl font-extrabold text-ink">{activity.name}</h1>
         <p className="text-sm text-moss font-semibold mt-1">
-          {t("activity.dateAtTime").replace("{date}", dateStr).replace("{time}", timeStr)} &middot; {activity.activityType}
+          {t("activity.dateAtTime").replace("{date}", dateStr).replace("{time}", timeStr)} &middot; {activityTypeLabel(activity.activityType, t)}
           {activity.source === "manual" && (
             <span className="ml-1 text-sage">{t("history.manual")}</span>
           )}
@@ -486,7 +476,7 @@ export default function ActivityDetailPage() {
             <span className="text-leaf font-bold">{t("activity.planned")}</span>{" "}
             {mw.targetDistanceKm && `${fmt.number(mw.targetDistanceKm, 1, 0)}${t("common.km")}`}
             {mw.targetDistanceKm && mw.targetPace && " "}
-            {mw.workoutType} {mw.targetPace && `@ ${mw.targetPace}`}
+            {workoutTypeLabel(mw.workoutType, t)} {mw.targetPace && `@ ${mw.targetPace}`}
             {" → "}
             <span className="text-leaf font-bold">{t("activity.actual")}</span>{" "}
             {activity.distanceKm && `${fmt.number(activity.distanceKm, 1)}${t("common.km")}`}

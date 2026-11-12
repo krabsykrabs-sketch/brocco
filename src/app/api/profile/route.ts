@@ -3,6 +3,7 @@ import { getSession } from "@/lib/session";
 import { prisma } from "@/lib/db";
 import { resolveFeatures } from "@/lib/features";
 import { isLang } from "@/lib/i18n";
+import { isValidTimezone, validateName, parseDateInput, textField } from "@/lib/validation";
 
 export async function GET() {
   try {
@@ -59,22 +60,50 @@ export async function PUT(request: NextRequest) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
-    const body = await request.json();
+    const body = await request.json().catch(() => null);
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      return NextResponse.json({ error: "Invalid request body" }, { status: 400 });
+    }
     const { name, timezone, goalRace, goalTime, goalRaceDate, hrMaxBpm, features, language, primarySport, onboardingCompleted } = body;
 
+    // Everything is validated BEFORE the first write, so a rejected field
+    // can't leave the name saved and the rest not. Fields that were not sent
+    // (undefined) are left alone.
+    let newName: string | undefined;
     if (name !== undefined) {
-      await prisma.user.update({
-        where: { id: session.userId },
-        data: { name },
-      });
+      // "" is refused, not stored: the settings form sends the whole
+      // profile, and a blanked field used to wipe the name.
+      const v = validateName(name);
+      if (!v.ok) {
+        return NextResponse.json({ error: "Name must be between 1 and 80 characters" }, { status: 400 });
+      }
+      newName = v.name;
     }
 
     const profileUpdate: Record<string, unknown> = {};
-    if (timezone !== undefined) profileUpdate.timezone = timezone;
-    if (goalRace !== undefined) profileUpdate.goalRace = goalRace || null;
-    if (goalTime !== undefined) profileUpdate.goalTime = goalTime || null;
+    if (timezone !== undefined) {
+      // Stored verbatim and fed to Intl on every request afterwards — an
+      // unknown zone made each of those fall back or throw.
+      if (!isValidTimezone(timezone)) {
+        return NextResponse.json({ error: "Unknown timezone" }, { status: 400 });
+      }
+      profileUpdate.timezone = timezone;
+    }
+    for (const [key, value] of [["goalRace", goalRace], ["goalTime", goalTime]] as const) {
+      const v = textField(value === "" ? null : value, 200);
+      if (v === "invalid") {
+        return NextResponse.json({ error: `${key} must be text of at most 200 characters` }, { status: 400 });
+      }
+      if (v !== undefined) profileUpdate[key] = v;
+    }
     if (goalRaceDate !== undefined) {
-      profileUpdate.goalRaceDate = goalRaceDate ? new Date(goalRaceDate) : null;
+      if (!goalRaceDate) {
+        profileUpdate.goalRaceDate = null;
+      } else {
+        const d = parseDateInput(goalRaceDate);
+        if (!d) return NextResponse.json({ error: "Goal date is not a valid date" }, { status: 400 });
+        profileUpdate.goalRaceDate = d;
+      }
     }
     if (hrMaxBpm !== undefined) {
       const n = Number(hrMaxBpm);
@@ -95,6 +124,13 @@ export async function PUT(request: NextRequest) {
       // Normalize through resolveFeatures so only known keys with boolean
       // values are ever stored
       profileUpdate.features = resolveFeatures(features) as unknown as object;
+    }
+
+    if (newName !== undefined) {
+      await prisma.user.update({
+        where: { id: session.userId },
+        data: { name: newName },
+      });
     }
 
     if (Object.keys(profileUpdate).length > 0) {

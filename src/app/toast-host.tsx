@@ -38,16 +38,20 @@ export default function ToastHost() {
     return () => window.removeEventListener(TOAST_EVENT, onToast);
   }, [pushToast]);
 
-  if (toasts.length === 0) return null;
-
+  // The live region stays mounted while empty: screen readers only announce
+  // content added to a region they already know about.
   return (
     <div
+      role="status"
+      aria-live="polite"
+      aria-atomic="false"
       className="fixed left-4 right-4 md:left-auto md:right-6 md:w-96 z-[95] flex flex-col items-stretch gap-1.5 pointer-events-none"
       style={{ bottom: "calc(env(safe-area-inset-bottom, 0px) + 8.5rem)" }}
     >
       {toasts.map((t) => (
         <div
           key={t.id}
+          role={t.kind === "error" ? "alert" : undefined}
           className={`px-3.5 py-2.5 rounded-xl text-sm font-semibold border-2 border-ink shadow-[2px_2px_0_var(--color-shade)] animate-[fadeIn_0.15s_ease-out] flex items-center gap-3 ${
             t.kind === "success"
               ? "bg-sprout text-ink"
@@ -63,7 +67,7 @@ export default function ToastHost() {
                 setToasts((prev) => prev.filter((x) => x.id !== t.id));
                 t.action!.run();
               }}
-              className="pointer-events-auto flex-shrink-0 text-xs font-semibold uppercase tracking-wide underline underline-offset-2 hover:opacity-80"
+              className="tap-target pointer-events-auto flex-shrink-0 text-xs font-extrabold uppercase tracking-wide underline underline-offset-2 hover:opacity-80"
             >
               {t.action.label}
             </button>

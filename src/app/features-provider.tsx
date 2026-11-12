@@ -1,12 +1,13 @@
 "use client";
 
-import { createContext, useContext, useEffect, useMemo, useState } from "react";
+import { createContext, useContext, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { ALL_FEATURES, resolveFeatures, type Features } from "@/lib/features";
 import {
-  DEFAULT_LANG, detectLang, resolveLang, isLang, fmtDate, fmtTime, fmtNumber, plural,
+  DEFAULT_LANG, detectLang, resolveLang, isLang, fmtDate, fmtTime, fmtWallDate, fmtWallTime, fmtNumber, plural,
   type Lang, type DateInput,
 } from "@/lib/i18n";
 import { translator, type DictKey } from "@/lib/dict";
+import { apiFetch } from "@/lib/use-api";
 
 /**
  * Client-side source of truth for the feature toggles. Cached in
@@ -44,20 +45,31 @@ function loadCached(): Features {
   }
 }
 
+// The cached values, read once per page load. useSyncExternalStore needs the
+// same object back on every call, hence the module-level memo.
+let cachedFeatures: Features | null = null;
+const getCachedFeatures = () => (cachedFeatures ??= loadCached());
+let cachedLang: Lang | null = null;
+const getCachedLang = () => (cachedLang ??= loadCachedLang());
+const subscribeNever = () => () => {};
+
 export function FeaturesProvider({ children }: { children: React.ReactNode }) {
-  // Server render uses defaults; the cached value applies after hydration
-  const [features, setFeatures] = useState<Features>(ALL_FEATURES);
-  // Server render is always the default language; the real one applies after
-  // hydration, which keeps the markup deterministic.
-  const [lang, setLang] = useState<Lang>(DEFAULT_LANG);
+  // Server render (and hydration) use the defaults, which keeps the markup
+  // deterministic; the cached values apply right after hydration, and the
+  // server's answer replaces them when it arrives.
+  const cachedF = useSyncExternalStore(subscribeNever, getCachedFeatures, () => ALL_FEATURES);
+  const cachedL = useSyncExternalStore<Lang>(subscribeNever, getCachedLang, () => DEFAULT_LANG);
+  const [fresh, setFresh] = useState<{ features?: Features; lang?: Lang }>({});
+  const features = fresh.features ?? cachedF;
+  const lang = fresh.lang ?? cachedL;
 
   useEffect(() => {
-    setFeatures(loadCached());
-    setLang(loadCachedLang());
+    const setFeatures = (f: Features) => setFresh((s) => ({ ...s, features: f }));
+    const setLang = (l: Lang) => setFresh((s) => ({ ...s, lang: l }));
 
     let cancelled = false;
     function refresh() {
-      fetch("/api/features")
+      apiFetch("/api/features")
         .then((r) => (r.ok ? r.json() : null))
         .then((d) => {
           if (cancelled || !d?.features) return;
@@ -77,7 +89,7 @@ export function FeaturesProvider({ children }: { children: React.ReactNode }) {
             persistedDetected = true;
             const guess = loadCachedLang();
             if (guess !== "en") {
-              fetch("/api/profile", {
+              apiFetch("/api/profile", {
                 method: "PUT",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({ language: guess }),
@@ -121,6 +133,12 @@ export interface Fmt {
   /** Defaults to "2 Sep" style; pass Intl options for anything else. */
   date: (d: DateInput, opts?: Intl.DateTimeFormatOptions) => string;
   time: (d: DateInput) => string;
+  /**
+   * For wall-clock-in-UTC fields (an activity's `startDateLocal`): shows the
+   * time on the athlete's watch, not that instant in the device timezone.
+   */
+  wallDate: (d: DateInput, opts?: Intl.DateTimeFormatOptions) => string;
+  wallTime: (d: DateInput) => string;
   /** `digits` decimals like toFixed; a smaller `minDigits` drops trailing zeros. */
   number: (n: number, digits?: number, minDigits?: number) => string;
   plural: (n: number, one: string, many: string) => string;
@@ -137,6 +155,8 @@ export function useFmt(): Fmt {
     () => ({
       date: (d, opts) => fmtDate(d, lang, opts),
       time: (d) => fmtTime(d, lang),
+      wallDate: (d, opts) => fmtWallDate(d, lang, opts),
+      wallTime: (d) => fmtWallTime(d, lang),
       number: (n, digits, minDigits) => fmtNumber(n, lang, digits, minDigits),
       plural: (n, one, many) => plural(lang, n, one, many),
     }),

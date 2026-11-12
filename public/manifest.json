@@ -2,7 +2,7 @@
   "name": "Brocco — AI Coach & Life Planner",
   "short_name": "Brocco",
   "description": "Your personal AI running coach and life planner",
-  "start_url": "/",
+  "start_url": "/today",
   "scope": "/",
   "display": "standalone",
   "background_color": "#faf6ea",

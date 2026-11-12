@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect } from "react";
+import { usePathname } from "next/navigation";
 import { useT } from "./features-provider";
 
 function isIOS(): boolean {
@@ -27,6 +28,7 @@ function isStandalone(): boolean {
 
 export function PWAInstallBanner() {
   const t = useT();
+  const pathname = usePathname();
   const [show, setShow] = useState(false);
   const [showModal, setShowModal] = useState(false);
 
@@ -46,7 +48,8 @@ export function PWAInstallBanner() {
     localStorage.setItem("brocco_pwa_dismissed", "1");
   }
 
-  if (!show) return null;
+  // Not over the chat composer or a running workout — there the bottom edge is the UI.
+  if (!show || pathname.startsWith("/chat") || pathname.startsWith("/kitchen/chat") || pathname.startsWith("/workout")) return null;
 
   const ios = isIOS();
   const android = isAndroid();
@@ -60,8 +63,8 @@ export function PWAInstallBanner() {
           <div className="sticker p-3 flex items-center gap-3">
             <span className="text-xl flex-shrink-0">&#x1F4F1;</span>
             <p className="text-xs text-ink font-semibold flex-1">{t("shell.installBanner")}</p>
-            <button onClick={() => setShowModal(true)} className="text-xs text-leaf font-bold flex-shrink-0 hover:opacity-70">{t("shell.showMe")}</button>
-            <button onClick={dismiss} aria-label={t("common.close")} className="text-xs text-moss flex-shrink-0 hover:text-ink">&times;</button>
+            <button onClick={() => setShowModal(true)} className="tap-target text-xs text-leaf font-bold flex-shrink-0 hover:opacity-70">{t("shell.showMe")}</button>
+            <button onClick={dismiss} aria-label={t("common.close")} className="tap-target text-base leading-none text-moss flex-shrink-0 hover:text-ink px-1">&times;</button>
           </div>
         </div>
       )}
@@ -73,11 +76,11 @@ export function PWAInstallBanner() {
             style={{ paddingBottom: "calc(env(safe-area-inset-bottom, 0px) + 2rem)" }}>
             <div className="flex items-center justify-between mb-4">
               <h3 className="text-base font-extrabold text-ink">{t("shell.installTitle")}</h3>
-              <button onClick={dismiss} aria-label={t("common.close")} className="text-moss hover:text-ink text-lg">&times;</button>
+              <button onClick={dismiss} aria-label={t("common.close")} className="tap-target text-moss hover:text-ink text-xl leading-none">&times;</button>
             </div>
 
             {ios && !safari && (
-              <div className="bg-[#faeed8] border-2 border-sun rounded-xl p-3 mb-4">
+              <div className="bg-sun-soft border-2 border-sun rounded-xl p-3 mb-4">
                 <p className="text-sm text-ink font-bold">{t("shell.switchToSafari")}</p>
                 <p className="text-xs text-moss mt-1">{t("shell.safariOnly")}</p>
               </div>

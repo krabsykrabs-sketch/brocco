@@ -3,10 +3,13 @@
 import { useT, useLang } from "@/app/features-provider";
 import { plural } from "@/lib/i18n";
 
-import { useState, useEffect, useCallback, useRef } from "react";
+import { useState, useEffect, useRef } from "react";
 import Link from "next/link";
 import { PageHeader } from "../nav";
 import { emitToast } from "@/lib/toast";
+import { useApi, apiJson, jsonInit, apiErrorMessage } from "@/lib/use-api";
+import { LoadError, StaleStrip } from "@/app/components/load-state";
+import { Sheet } from "@/app/components/sheet";
 
 /**
  * Kitchen helper: scan recipes from cookbook photos (Claude vision extracts
@@ -70,44 +73,53 @@ function RecipeSheet({
 
   const inputCls = "field";
 
+  const [busy, setBusy] = useState(false);
+
+  // Every mutation below reports its failure: the sheet stays open with the
+  // user's edits intact and a toast says what the server said.
   async function handleSaveEdit() {
     setSaving(true);
     try {
-      const res = await fetch(`/api/recipes/${recipe.id}`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          title: title.trim(),
-          servings: servings ? Number(servings) : null,
-          timeMin: timeMin ? Number(timeMin) : null,
-          tags: tags.split(",").map((t) => t.trim().toLowerCase()).filter(Boolean),
-          ingredients: ingredients.split("\n").map((i) => i.trim()).filter(Boolean),
-          steps: steps.split("\n").map((s) => s.trim()).filter(Boolean),
-        }),
-      });
-      if (!res.ok) {
-        const data = await res.json().catch(() => ({}));
-        emitToast({ text: data.error || t("recipe.saveFailed"), kind: "error" });
-        return;
-      }
+      await apiJson(`/api/recipes/${recipe.id}`, jsonInit("PUT", {
+        title: title.trim(),
+        servings: servings ? Number(servings) : null,
+        timeMin: timeMin ? Number(timeMin) : null,
+        tags: tags.split(",").map((t) => t.trim().toLowerCase()).filter(Boolean),
+        ingredients: ingredients.split("\n").map((i) => i.trim()).filter(Boolean),
+        steps: steps.split("\n").map((s) => s.trim()).filter(Boolean),
+      }));
       emitToast({ text: t("recipe.saved").replace("{title}", title.trim()), kind: "success" });
       onChanged();
       onClose();
+    } catch (e) {
+      emitToast({ text: apiErrorMessage(e, t("recipe.saveFailed")), kind: "error" });
     } finally {
       setSaving(false);
     }
   }
 
   async function handleDiscardScan() {
-    await fetch(`/api/recipes/${recipe.id}`, { method: "DELETE" }).catch(() => {});
-    onChanged();
-    onClose();
+    setBusy(true);
+    try {
+      await apiJson(`/api/recipes/${recipe.id}`, { method: "DELETE" });
+      onChanged();
+      onClose();
+    } catch (e) {
+      // The scan is already saved server-side — closing now would silently
+      // keep a recipe the user asked to throw away.
+      emitToast({ text: apiErrorMessage(e, t("workout.couldntDelete")), kind: "error" });
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function handleDelete() {
-    const res = await fetch(`/api/recipes/${recipe.id}`, { method: "DELETE" });
-    if (!res.ok) {
-      emitToast({ text: t("workout.couldntDelete"), kind: "error" });
+    setBusy(true);
+    try {
+      await apiJson(`/api/recipes/${recipe.id}`, { method: "DELETE" });
+    } catch (e) {
+      emitToast({ text: apiErrorMessage(e, t("workout.couldntDelete")), kind: "error" });
+      setBusy(false);
       return;
     }
     onChanged();
@@ -122,41 +134,42 @@ function RecipeSheet({
       action: {
         label: t("common.undo"),
         run: async () => {
-          await fetch("/api/recipes", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(snapshot) });
+          try {
+            await apiJson("/api/recipes", jsonInit("POST", snapshot));
+          } catch (e) {
+            emitToast({ text: apiErrorMessage(e, t("kitchen.changeFailed")), kind: "error" });
+          }
           onChanged();
         },
       },
     });
   }
 
-
   async function handleCooked() {
-    const res = await fetch(`/api/recipes/${recipe.id}`, {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ cooked: true }),
-    });
-    if (res.ok) {
+    setBusy(true);
+    try {
+      await apiJson(`/api/recipes/${recipe.id}`, jsonInit("PUT", { cooked: true }));
       emitToast({ text: t("recipe.cookedToast").replace("{title}", recipe.title), kind: "success" });
       onChanged();
       onClose();
+    } catch (e) {
+      emitToast({ text: apiErrorMessage(e, t("common.couldntSave")), kind: "error" });
+    } finally {
+      setBusy(false);
     }
   }
 
+  const formMode = editing || isNewScan;
   return (
-    <div className="fixed inset-0 z-[80] flex items-end md:items-center justify-center">
-      <div className="absolute inset-0 bg-ink/40" onClick={isNewScan ? undefined : onClose} />
-      <div className="relative w-full md:max-w-lg bg-paper border-2 border-ink rounded-t-2xl md:rounded-2xl md:shadow-[4px_4px_0_var(--color-shade)] max-h-[92vh] flex flex-col safe-bottom">
-        <div className="flex items-center justify-between px-4 pt-4 pb-2 flex-shrink-0">
-          <h2 className="text-sm font-extrabold text-ink">
-            {isNewScan ? t("recipe.scannedCheck") : editing ? t("recipe.edit") : ""}
-          </h2>
-          {!isNewScan && (
-            <button onClick={onClose} className="text-moss hover:text-ink text-xl leading-none" aria-label={t("common.close")}>&times;</button>
-          )}
-        </div>
-
-        <div className="px-4 pb-4 overflow-y-auto">
+    <Sheet
+      title={isNewScan ? t("recipe.scannedCheck") : editing ? t("recipe.edit") : recipe.title}
+      titleSize={formMode ? "sm" : "lg"}
+      onClose={onClose}
+      busy={saving || busy}
+      dismissible={!isNewScan}
+      size="lg"
+    >
+        <div className="pb-1">
           {editing || isNewScan ? (
             <div className="space-y-2.5">
               <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder={t("recipe.title")} className={inputCls} />
@@ -175,13 +188,13 @@ function RecipeSheet({
               </div>
               <div className="flex gap-2 pt-1">
                 {isNewScan ? (
-                  <button onClick={handleDiscardScan} className="btn-quiet px-4 py-2.5 text-sm">{t("recipe.discard")}</button>
+                  <button onClick={handleDiscardScan} disabled={busy || saving} className="btn-quiet px-4 py-2.5 text-sm disabled:opacity-50">{t("recipe.discard")}</button>
                 ) : (
                   <button onClick={() => setEditing(false)} className="btn-quiet px-4 py-2.5 text-sm">{t("common.cancel")}</button>
                 )}
                 <button
                   onClick={handleSaveEdit}
-                  disabled={saving || !title.trim()}
+                  disabled={saving || busy || !title.trim()}
                   className="btn-brocco flex-1 py-2.5 text-sm"
                 >
                   {saving ? t("common.saving") : isNewScan ? t("recipe.looksRight") : t("common.save")}
@@ -190,7 +203,6 @@ function RecipeSheet({
             </div>
           ) : (
             <>
-              <h1 className="text-lg font-extrabold text-ink mb-1">{recipe.title}</h1>
               <p className="text-xs text-moss font-semibold mb-3">
                 {[
                   recipe.servings ? `${recipe.servings} ${plural(lang, recipe.servings, t("recipe.serving"), t("recipe.servingsUnit"))}` : null,
@@ -207,12 +219,12 @@ function RecipeSheet({
               </p>
 
               <h3 className="label-xs mb-1.5">{t("recipe.ingredients")}</h3>
-              <div className="space-y-1 mb-4">
+              <div className="mb-4">
                 {recipe.ingredients.map((ing, i) => (
                   <button
                     key={i}
                     onClick={() => setChecked((prev) => { const n = new Set(prev); if (n.has(i)) n.delete(i); else n.add(i); return n; })}
-                    className="flex items-start gap-2.5 w-full text-left group"
+                    className="flex items-start gap-2.5 w-full text-left group py-1.5"
                   >
                     <span className={`mt-0.5 w-4 h-4 rounded-md border-2 flex-shrink-0 flex items-center justify-center text-[10px] font-bold transition-colors ${
                       checked.has(i) ? "bg-brocco border-ink text-ink" : "border-ink bg-card group-hover:bg-sprout"
@@ -240,18 +252,17 @@ function RecipeSheet({
 
               <div className="space-y-2 pt-1">
                 <div className="flex gap-2">
-                  <button onClick={handleCooked} className="btn-brocco flex-1 py-2.5 text-sm">
+                  <button onClick={handleCooked} disabled={busy} className="btn-brocco flex-1 py-2.5 text-sm">
                     {t("recipe.iCookedThis")}
                   </button>
                   <button onClick={() => setEditing(true)} className="btn-quiet px-4 py-2.5 text-sm">{t("common.edit")}</button>
-                  <button onClick={handleDelete} className="btn-danger px-4 py-2.5 text-sm">{t("common.delete")}</button>
+                  <button onClick={handleDelete} disabled={busy} className="btn-danger px-4 py-2.5 text-sm disabled:opacity-50">{t("common.delete")}</button>
                 </div>
               </div>
             </>
           )}
         </div>
-      </div>
-    </div>
+    </Sheet>
   );
 }
 
@@ -265,40 +276,30 @@ const MAX_PAGES = 4;
  */
 function StaplesSection() {
   const t = useT();
-  const [staples, setStaples] = useState<string[]>([]);
+  const { data, error, loading, refresh, mutate } = useApi<{ staples?: string[] }>("/api/recipes/staples");
+  const staples = data?.staples || [];
+  const loaded = !!data;
   const [input, setInput] = useState("");
-  const [loaded, setLoaded] = useState(false);
-
-  useEffect(() => {
-    fetch("/api/recipes/staples")
-      .then((r) => r.json())
-      .then((d) => setStaples(d.staples || []))
-      .catch(() => {})
-      .finally(() => setLoaded(true));
-  }, []);
 
   async function save(next: string[]) {
+    // Never save over a list that didn't load: PUT replaces the whole list,
+    // so "add one" on a falsely-empty list would wipe the real one.
+    if (!loaded) return;
     const prev = staples;
-    setStaples(next);
+    mutate({ staples: next }); // optimistic — the chips are the control
     try {
-      const res = await fetch("/api/recipes/staples", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ staples: next }),
-      });
-      if (!res.ok) throw new Error();
-      const d = await res.json();
-      setStaples(d.staples || next);
-    } catch {
-      setStaples(prev);
-      emitToast({ text: t("kitchen.staplesSaveFailed"), kind: "error" });
+      const d = await apiJson<{ staples?: string[] }>("/api/recipes/staples", jsonInit("PUT", { staples: next }));
+      mutate({ staples: d.staples || next });
+    } catch (e) {
+      mutate({ staples: prev });
+      emitToast({ text: apiErrorMessage(e, t("kitchen.staplesSaveFailed")), kind: "error" });
     }
   }
 
   function addFromInput() {
     // Allow comma-separated entry: "curry paste, chickpeas, coconut milk"
     const items = input.split(",").map((s) => s.trim()).filter(Boolean);
-    if (items.length === 0) return;
+    if (items.length === 0 || !loaded) return;
     setInput("");
     save([...staples, ...items]);
   }
@@ -309,6 +310,7 @@ function StaplesSection() {
       <p className="text-[11px] text-moss font-semibold mt-0.5 mb-2">
         {t("kitchen.staplesHint")}
       </p>
+      {!loaded && error && !loading && <div className="mb-2"><LoadError error={error} onRetry={refresh} compact /></div>}
       {loaded && staples.length > 0 && (
         <div className="flex flex-wrap gap-1.5 mb-2">
           {staples.map((s) => (
@@ -320,7 +322,7 @@ function StaplesSection() {
               <button
                 onClick={() => save(staples.filter((x) => x !== s))}
                 aria-label={t("kitchen.remove").replace("{item}", s)}
-                className="w-4 h-4 flex items-center justify-center rounded-full text-moss hover:text-clay"
+                className="tap-target w-4 h-4 flex items-center justify-center rounded-full text-moss hover:text-clay"
               >
                 ×
               </button>
@@ -334,11 +336,13 @@ function StaplesSection() {
           onChange={(e) => setInput(e.target.value)}
           onKeyDown={(e) => { if (e.key === "Enter") addFromInput(); }}
           placeholder={t("kitchen.staplesPlaceholder")}
-          className="field flex-1"
+          aria-label={t("kitchen.alwaysInStock")}
+          disabled={!loaded}
+          className="field flex-1 disabled:opacity-60"
         />
         <button
           onClick={addFromInput}
-          disabled={!input.trim()}
+          disabled={!input.trim() || !loaded}
           className="btn-quiet px-3 text-xs disabled:opacity-40"
         >
           {t("kitchen.add")}
@@ -351,9 +355,18 @@ function StaplesSection() {
 export default function KitchenView() {
   const t = useT();
   const lang = useLang();
-  const [recipes, setRecipes] = useState<Recipe[]>([]);
   const [query, setQuery] = useState("");
-  const [loading, setLoading] = useState(true);
+  // The search box filters server-side; debounce so each keystroke isn't a request.
+  const [search, setSearch] = useState("");
+  useEffect(() => {
+    const timer = setTimeout(() => setSearch(query.trim()), query ? 250 : 0);
+    return () => clearTimeout(timer);
+  }, [query]);
+  const { data, error, loading, fetchedAt, refresh: fetchRecipes } = useApi<{ recipes?: Recipe[] }>(
+    `/api/recipes${search ? `?q=${encodeURIComponent(search)}` : ""}`,
+    { keepPrevious: true, domains: ["recipes"] },
+  );
+  const recipes = data?.recipes || [];
   const [scanning, setScanning] = useState(false);
   const [open, setOpen] = useState<{ recipe: Recipe; isNewScan: boolean } | null>(null);
   // Staged cookbook pages: on phones the camera submits after ONE shot, so
@@ -371,19 +384,6 @@ export default function KitchenView() {
   useEffect(() => {
     return () => pagesRef.current.forEach((p) => URL.revokeObjectURL(p.url));
   }, []);
-
-  const fetchRecipes = useCallback(() => {
-    fetch(`/api/recipes${query ? `?q=${encodeURIComponent(query)}` : ""}`)
-      .then((r) => r.json())
-      .then((d) => setRecipes(d.recipes || []))
-      .catch(() => {})
-      .finally(() => setLoading(false));
-  }, [query]);
-
-  useEffect(() => {
-    const t = setTimeout(fetchRecipes, query ? 250 : 0);
-    return () => clearTimeout(t);
-  }, [fetchRecipes, query]);
 
   function addFiles(files: FileList | null) {
     // Snapshot NOW: a FileList is a live view into the input, and the value
@@ -426,19 +426,17 @@ export default function KitchenView() {
     setScanning(true);
     try {
       const images = await Promise.all(pages.map((p) => resizeImage(p.file)));
-      const res = await fetch("/api/recipes/scan", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ images }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        emitToast({ text: data.error || t("kitchen.scanFailed"), kind: "error" });
-        return; // keep the staged pages so a retry doesn't mean re-photographing
+      let scanned: { recipe: Recipe };
+      try {
+        scanned = await apiJson<{ recipe: Recipe }>("/api/recipes/scan", jsonInit("POST", { images }));
+      } catch (e) {
+        // keep the staged pages so a retry doesn't mean re-photographing
+        emitToast({ text: apiErrorMessage(e, t("kitchen.scanFailed")), kind: "error" });
+        return;
       }
       clearPages();
-      fetchRecipes();
-      setOpen({ recipe: data.recipe, isNewScan: true });
+      void fetchRecipes();
+      setOpen({ recipe: scanned.recipe, isNewScan: true });
     } catch {
       emitToast({ text: t("kitchen.photosFailed"), kind: "error" });
     } finally {
@@ -517,7 +515,7 @@ export default function KitchenView() {
                     onClick={() => removePage(i)}
                     disabled={scanning}
                     aria-label={t("kitchen.removePage").replace("{n}", String(i + 1))}
-                    className="absolute -top-1.5 -right-1.5 w-5 h-5 bg-card border-2 border-ink rounded-full text-ink hover:text-clay text-xs leading-none"
+                    className="tap-target absolute -top-1.5 -right-1.5 w-5 h-5 bg-card border-2 border-ink rounded-full text-ink hover:text-clay text-xs leading-none"
                   >
                     ×
                   </button>
@@ -560,12 +558,20 @@ export default function KitchenView() {
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           placeholder={t("kitchen.searchPlaceholder")}
+          aria-label={t("kitchen.searchPlaceholder")}
+          type="search"
+          enterKeyHint="search"
           className="field"
         />
 
         {/* Library */}
-        {loading ? (
-          <p className="text-center text-sm text-moss font-semibold py-8">{t("common.loading")}</p>
+        <StaleStrip error={data ? error : null} fetchedAt={fetchedAt} onRetry={fetchRecipes} />
+        {!data ? (
+          error && !loading ? (
+            <LoadError error={error} onRetry={fetchRecipes} />
+          ) : (
+            <p className="text-center text-sm text-moss font-semibold py-8">{t("common.loading")}</p>
+          )
         ) : recipes.length === 0 ? (
           <div className="text-center py-10">
             <p className="text-3xl mb-2">🍳</p>
@@ -606,7 +612,7 @@ export default function KitchenView() {
           recipe={open.recipe}
           isNewScan={open.isNewScan}
           onClose={() => setOpen(null)}
-          onChanged={fetchRecipes}
+          onChanged={() => void fetchRecipes()}
         />
       )}
     </main>

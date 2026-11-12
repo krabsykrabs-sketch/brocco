@@ -12,6 +12,8 @@
  *     could leak a reset link into deploy logs)
  */
 
+import { fetchWithTimeout } from "@/lib/fetch-timeout";
+
 interface EmailPayload {
   to: string;
   subject: string;
@@ -33,7 +35,7 @@ export async function sendEmail({ to, subject, text }: EmailPayload): Promise<bo
   }
 
   try {
-    const res = await fetch("https://api.resend.com/emails", {
+    const res = await fetchWithTimeout("https://api.resend.com/emails", {
       method: "POST",
       headers: {
         Authorization: `Bearer ${process.env.RESEND_API_KEY}`,

@@ -88,7 +88,7 @@ export default async function LegalPage() {
                 href="https://www.strava.com/legal/api"
                 target="_blank"
                 rel="noopener noreferrer"
-                className="text-[#FC4C02] font-bold hover:underline"
+                className="text-strava font-bold hover:underline"
               >
                 {t("legal.stravaLink")}
               </a>

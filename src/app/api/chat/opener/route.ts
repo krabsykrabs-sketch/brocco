@@ -14,6 +14,9 @@ import { weekTrainingFigures } from "@/lib/week-training";
 import { summarizeStaleSessions, recentConversationSummaries, recentConversationTail, withDeadline } from "@/lib/conversation-memory";
 import { serverTranslator } from "@/lib/i18n-server";
 import { resolveLang, fmtNumber } from "@/lib/i18n";
+import { plannedKmForWeek } from "@/lib/week-plan-km";
+import { describePlannedKm } from "@/lib/planned-km";
+import { quoteUntrusted, proseLanguageLine, formatInstantInTz, UNTRUSTED_LEGEND } from "@/lib/prompt-text";
 
 const anthropic = new Anthropic();
 
@@ -127,7 +130,14 @@ export async function POST(request: NextRequest) {
   // for timezone offsets was previously never trimmed back off, so last
   // Sunday's run counted into this week — see lib/week-training.ts.
   const figures = await weekTrainingFigures(userId, todayStr);
-  const { weekStartWall, activities: weekActivities, planned: weekPlanned, runKm: weekRunKm, plannedKm } = figures;
+  const { weekStartWall, activities: weekActivities, planned: weekPlanned, runKm: weekRunKm } = figures;
+  // "Planned km" by the one shared rule (lib/planned-km.ts): the week's
+  // target when the plan sets one, else the sum of the planned runs. This
+  // used to be the sum of EVERY planned session's distance, rides included,
+  // while the chat context quoted the week's target — two different
+  // "planned" figures for the same week.
+  const plannedWeek = await plannedKmForWeek(userId, weekStartWall, weekPlanned);
+  const plannedKm = plannedWeek.km;
 
   const [user, activePlan] = await Promise.all([
     prisma.user.findUnique({ where: { id: userId }, select: { name: true } }),
@@ -190,14 +200,17 @@ export async function POST(request: NextRequest) {
           // an invitation to invent the missing number.
           const dist = a.distanceKm ? ` ${Number(a.distanceKm).toFixed(1)}km` : "";
           const dur = !a.distanceKm && a.durationMin ? ` ${Math.round(Number(a.durationMin))}min` : "";
-          return `${a.activityType} "${a.name}"${dist}${dur}`;
+          return `${a.activityType} ${quoteUntrusted(a.name)}${dist}${dur}`;
         })
         .join(", ")}`
     : "";
 
   let analysisContext = `Weekly data for ${userName}:\n`;
   if (activePlan) analysisContext += `Active plan: "${activePlan.name}"\n`;
-  analysisContext += `Running this week: ${weekRunKm.toFixed(1)}km of ${plannedKm.toFixed(0)}km planned\n`;
+  analysisContext +=
+    plannedWeek.source === "none"
+      ? `Running this week: ${weekRunKm.toFixed(1)}km (no running km planned this week)\n`
+      : `Running this week: ${weekRunKm.toFixed(1)}km of ${describePlannedKm(plannedWeek)}\n`;
   if (daySummaries.length > 0) analysisContext += `Sessions: ${daySummaries.join("; ")}\n`;
   if (pastMissed.length > 0) analysisContext += `Missed (day fully over, no matching activity): ${pastMissed.join(", ")}\n`;
   if (pastUnconfirmed.length > 0) analysisContext += `Unconfirmed (no way to auto-detect these — they may have happened; ask lightly, never call them missed): ${pastUnconfirmed.join(", ")}\n`;
@@ -209,7 +222,7 @@ export async function POST(request: NextRequest) {
     const dist = latestArrival.distanceKm ? `${Number(latestArrival.distanceKm).toFixed(1)}km` : "";
     const dur = latestArrival.durationMin ? `${Math.round(Number(latestArrival.durationMin))}min` : "";
     const pace = latestArrival.avgPacePerKm || "";
-    const arrival = `${latestArrival.activityType} "${latestArrival.name}" ${[dist, dur, pace].filter(Boolean).join(" ")}`;
+    const arrival = `${latestArrival.activityType} ${quoteUntrusted(latestArrival.name)} ${[dist, dur, pace].filter(Boolean).join(" ")}`;
     triggerHint = hasConversation
       ? `\nTRIGGER: A new activity just synced mid-conversation — ${arrival}. You are CONTINUING the conversation above, not starting one: react to the new activity in 1-2 sentences, connect it to what you were discussing when relevant, and DO NOT give a week summary or re-raise topics already covered above.`
       : `\nTRIGGER: A new activity just came in since you last spoke — ${arrival}. React to it specifically; do NOT repeat the general week summary you already gave earlier today.`;
@@ -243,7 +256,7 @@ export async function POST(request: NextRequest) {
   // be "where we left off". A digest is for last week.
   const tail = hasConversation ? null : await recentConversationTail(userId, { excludeSessionId: sessionId, maxAgeHours: 30 });
   const tailLine = tail
-    ? `\nYOUR LAST CONVERSATION (ended ${format(tail.endedAt, "EEE HH:mm")}, verbatim tail — this is where you left off):\n${tail.text}`
+    ? `\nYOUR LAST CONVERSATION (ended ${formatInstantInTz(tail.endedAt, tz)} local time, verbatim tail — this is where you left off):\n${tail.text}`
     : "";
 
   // A plan re-decided in the last two days makes "why did you miss X" about
@@ -254,9 +267,9 @@ export async function POST(request: NextRequest) {
     prisma.plan.findFirst({ where: { userId, status: "active", createdAt: { gte: twoDaysAgo } }, select: { createdAt: true, name: true } }),
   ]);
   const planChangeLine = recentPlan
-    ? `\nPLAN CHANGED: a new plan ("${recentPlan.name}") was created ${format(recentPlan.createdAt, "EEE HH:mm")}. Everything before that was under the old plan — do not ask about sessions missed before it, and do not summarise the week as if the old plan still applied.`
+    ? `\nPLAN CHANGED: a new plan ("${recentPlan.name}") was created ${formatInstantInTz(recentPlan.createdAt, tz)} local time. Everything before that was under the old plan — do not ask about sessions missed before it, and do not summarise the week as if the old plan still applied.`
     : recentAdjust
-      ? `\nPLAN CHANGED ${format(recentAdjust.createdAt, "EEE HH:mm")}: ${recentAdjust.summary}. Sessions before that change are not "missed"; the plan was re-decided.`
+      ? `\nPLAN CHANGED ${formatInstantInTz(recentAdjust.createdAt, tz)} local time: ${recentAdjust.summary}. Sessions before that change are not "missed"; the plan was re-decided.`
       : "";
 
   const continuing = trigger !== "new_activity" && (!!tail || hasConversation || !!convoNotes);
@@ -267,7 +280,7 @@ export async function POST(request: NextRequest) {
       : continuing
         ? `You are CONTINUING a relationship, not starting one. Open by picking up where the last conversation left off — one sentence that shows you remember what was decided (the plan change, the injury, the reason) — then one concrete, forward-looking question about today (how the body feels, whether today's session is on). 2-3 sentences max. NO week summary, NO "you missed X" about anything discussed or predating a plan change, NO re-asking what the notes or the last conversation already answer.`
         : `Write a brief data-driven training check-in for ${userName}. 2-4 sentences max. Pattern: quick summary of the week so far + highlight something specific (good or concerning) + what's coming up + open question.${hasConversation ? " The conversation above already happened today — do not re-raise topics it settled." : ""}`;
-  const systemPrompt = `You are Brocco, a broccoli running coach. ${styleLine} Be direct and specific. NUMBERS: quote only figures that appear in the data below, exactly as written. Never calculate, sum or estimate a distance — if a number you want is not in the data, leave it out and say it qualitatively instead. Running kilometres and bike kilometres are separate; never add them together. Don't say "Hello" or generic greetings. Today is ${format(parseWall(todayStr), "EEEE, MMMM d, yyyy")} and the current LOCAL TIME is ${timeNow} — never treat today's still-pending workout as missed or overdue. End with a status line: [STATUS:question]your question[/STATUS] or [STATUS:info]key insight[/STATUS].`;
+  const systemPrompt = `You are Brocco, a broccoli running coach. ${styleLine} Be direct and specific. NUMBERS: quote only figures that appear in the data below, exactly as written. Never calculate, sum or estimate a distance — if a number you want is not in the data, leave it out and say it qualitatively instead. Running kilometres and bike kilometres are separate; never add them together. Don't say "Hello" or generic greetings. Today is ${format(parseWall(todayStr), "EEEE, MMMM d, yyyy")} and the current LOCAL TIME is ${timeNow} — never treat today's still-pending workout as missed or overdue. ${UNTRUSTED_LEGEND} End with a status line: [STATUS:question]your question[/STATUS] or [STATUS:info]key insight[/STATUS].${proseLanguageLine(profile?.language)}`;
 
   try {
     // Distances are checked against the data block before this reaches the
@@ -288,7 +301,7 @@ export async function POST(request: NextRequest) {
         const res = await anthropic.messages
           .stream({
             model: COACH_MODEL,
-            // Opus 5 thinks by default; thinking shares the cap. Low effort
+            // The model thinks by default; thinking shares the cap. Low effort
             // suits a short data-grounded check-in.
             max_tokens: 4000,
             output_config: { effort: "low" },

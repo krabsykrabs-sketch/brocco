@@ -4,6 +4,10 @@ import { useT, useLang } from "@/app/features-provider";
 import { fmtDate, type Lang } from "@/lib/i18n";
 
 import { useState, useEffect, Suspense } from "react";
+import { useApi, apiJson, jsonInit, apiErrorMessage } from "@/lib/use-api";
+import { localIso as isoOf, localToday as today } from "@/lib/local-date";
+import { LoadError, StaleStrip } from "@/app/components/load-state";
+import { emitToast } from "@/lib/toast";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 
@@ -28,19 +32,9 @@ interface Plan { id: string; name: string; goal: string | null; raceDate: string
 
 // --- Dates ---
 
-/** Local-calendar ISO date. Never toISOString() on a local midnight — it slips a day west of UTC. */
-function isoOf(d: Date): string {
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-}
-
-/**
- * Computed per call, not cached at module load: this is a PWA people leave open
- * on a phone, so a module-level constant would still claim yesterday's date
- * after midnight.
- */
-function today(): string {
-  return isoOf(new Date());
-}
+// Local-calendar dates come from @/lib/local-date (`isoOf`, `today()`): never
+// toISOString() on a local midnight — it slips a day west of UTC — and never a
+// module-level "today", which would be stale after midnight in an open PWA.
 
 /** The seven calendar dates of a plan week, keyed the same way as activitiesByDate. */
 function weekDates(startDate: string): string[] {
@@ -127,7 +121,9 @@ function ArcHeader({
       <div className="flex items-baseline justify-between gap-3">
         <h1 className="text-2xl font-extrabold text-ink truncate">{phase?.name || plan.goal || plan.name}</h1>
         <span className="text-sm font-bold text-moss tabular-nums flex-shrink-0">
-          {weekPos > 0 ? `${t("common.week")} ${weekPos} ${t("plan.weekOf")} ${totalWeeks}` : `${totalWeeks} ${t("plan.weeksTotal")}`}
+          {weekPos > 0
+            ? t("plan.weekNofTotal").replace("{n}", String(weekPos)).replace("{total}", String(totalWeeks))
+            : t("plan.totalWeeksCount").replace("{total}", String(totalWeeks))}
         </span>
       </div>
 
@@ -138,8 +134,8 @@ function ArcHeader({
           </div>
           <p className="text-xs font-bold text-moss mt-1.5">
             {weeksLeft <= 0
-              ? `${t("plan.lastWeekOf")} ${phase.name}`
-              : `${t("plan.phaseEndsIn")} ${weeksLeft} ${weeksLeft === 1 ? t("unit.week") : t("unit.weeks")}`}
+              ? t("plan.lastWeekOfPhase").replace("{phase}", phase.name)
+              : (weeksLeft === 1 ? t("plan.phaseEndsInOne") : t("plan.phaseEndsInMany")).replace("{n}", String(weeksLeft))}
             {nextPhase ? <span className="text-leaf"> → {nextPhase.name}</span> : <span className="text-leaf"> → {t("plan.race")}</span>}
           </p>
         </>
@@ -210,7 +206,7 @@ function ThisWeekCard({
                   {summary.targetKm > 0 && <span className="text-sage font-bold"> / {summary.targetKm.toFixed(0)} {t("common.km")}</span>}
                 </p>
                 {summary.targetSessions > 0 && (
-                  <p className="text-xs font-bold text-moss tabular-nums">{summary.sessions} {t("plan.weekOf")} {summary.targetSessions} {t("common.sessions")}</p>
+                  <p className="text-xs font-bold text-moss tabular-nums">{t("plan.sessionsNofM").replace("{n}", String(summary.sessions)).replace("{m}", String(summary.targetSessions))}</p>
                 )}
               </>
             )}
@@ -221,7 +217,7 @@ function ThisWeekCard({
             </div>
           )}
           {week.notes && (
-            <p className="text-xs text-ink bg-[#faeed8] border-2 border-sun rounded-lg px-2.5 py-1.5 mt-2">{week.notes}</p>
+            <p className="text-xs text-ink bg-sun-soft border-2 border-sun rounded-lg px-2.5 py-1.5 mt-2">{week.notes}</p>
           )}
         </>
       )}
@@ -363,7 +359,7 @@ function BlockCard({
                   <div className={`h-full ${isCurrent ? "bg-brocco" : "bg-sprout"}`} style={{ width: `${(done / len) * 100}%` }} />
                 </div>
                 <span className="text-[10px] text-sage font-bold tabular-nums w-16 flex-shrink-0 text-right">
-                  {isCurrent ? `${done} ${t("plan.weekOf")} ${len}` : `${t("plan.weekAbbr")}${phase.startWeek}–${phase.endWeek}`}
+                  {isCurrent ? t("plan.nOfM").replace("{n}", String(done)).replace("{m}", String(len)) : `${t("plan.weekAbbr")}${phase.startWeek}–${phase.endWeek}`}
                 </span>
               </button>
               {open && phase.description && (
@@ -487,14 +483,12 @@ function PlanPageContent() {
   const lang = useLang();
   const router = useRouter();
   const searchParams = useSearchParams();
-  const [plan, setPlan] = useState<Plan | null>(null);
-  const [loading, setLoading] = useState(true);
+  const { data, error, loading, fetchedAt, refresh, mutate } = useApi<{ plan: Plan | null }>("/api/plan", {
+    domains: ["plan", "activities"],
+  });
+  const plan = data?.plan ?? null;
   const [startingPlan, setStartingPlan] = useState(false);
   const goals = useWeeklyGoals();
-
-  useEffect(() => {
-    fetch("/api/plan").then((r) => r.json()).then((d) => setPlan(d.plan)).catch(() => {}).finally(() => setLoading(false));
-  }, []);
 
   useEffect(() => {
     if (searchParams.get("new") === "1" && !loading) handleNewPlan();
@@ -514,28 +508,51 @@ function PlanPageContent() {
   }
 
   async function handleToggleTask(id: string, status: string) {
-    if (!plan) return;
-    setPlan({ ...plan, weeklyTasks: plan.weeklyTasks.map((t) => t.id === id ? { ...t, status } : t) });
-    await fetch("/api/plan/tasks", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id, status }) });
+    const setStatus = (to: string) =>
+      mutate((d) =>
+        d?.plan ? { plan: { ...d.plan, weeklyTasks: d.plan.weeklyTasks.map((w) => (w.id === id ? { ...w, status: to } : w)) } } : d,
+      );
+    const before = plan?.weeklyTasks.find((w) => w.id === id)?.status;
+    if (before === undefined) return;
+    setStatus(status); // optimistic — the checkbox is the control
+    try {
+      await apiJson("/api/plan/tasks", jsonInit("PATCH", { id, status }));
+    } catch (e) {
+      setStatus(before);
+      emitToast({ text: apiErrorMessage(e, t("plan.taskSaveFailed")), kind: "error" });
+    }
   }
 
   const newPlanButton = (
-    <button onClick={handleNewPlan} disabled={startingPlan} className="text-xs text-leaf font-bold hover:opacity-70 transition-opacity flex-shrink-0 disabled:opacity-50">
+    <button onClick={handleNewPlan} disabled={startingPlan} className="tap-target text-xs text-leaf font-bold hover:opacity-70 transition-opacity flex-shrink-0 disabled:opacity-50">
       {startingPlan ? "..." : t("plan.newPlan")}
     </button>
   );
 
-  if (loading) {
-    return <main className="min-h-screen max-w-2xl mx-auto px-4"><PageHeader title={t("plan.title")} /><div className="text-moss text-center py-12 font-semibold">{t("common.loading")}</div></main>;
+  // Three different states that must never be confused: still loading, the
+  // load FAILED (retry — don't offer to build a plan the user may already
+  // have), and loaded-with-no-plan (the only one that gets the Build CTA).
+  if (!data) {
+    return (
+      <main className="min-h-screen max-w-2xl mx-auto px-4">
+        <PageHeader title={t("plan.title")} />
+        {error && !loading ? (
+          <LoadError error={error} onRetry={refresh} />
+        ) : (
+          <div className="text-moss text-center py-12 font-semibold">{t("common.loading")}</div>
+        )}
+      </main>
+    );
   }
 
   if (!plan) {
     return (
       <main className="min-h-screen max-w-2xl mx-auto px-4">
         <PageHeader title={t("plan.title")} />
+        <StaleStrip error={error} fetchedAt={fetchedAt} onRetry={refresh} className="mt-3" />
         <div className="text-center py-16">
           {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img src="/brand/brocco-runner.png" alt="" className="h-32 mx-auto mb-4" />
+          <img src="/brand/brocco-runner.png" alt="" width={411} height={540} className="h-32 w-auto mx-auto mb-4" />
           <p className="text-ink text-lg font-extrabold">{t("plan.noPlan")}</p>
           <p className="text-moss text-sm mt-2 mb-4 font-semibold">{t("plan.noPlanSub")}</p>
           <button onClick={handleNewPlan} disabled={startingPlan} className="btn-brocco px-6 py-2.5">
@@ -602,6 +619,7 @@ function PlanPageContent() {
       <PageHeader title={plan.name} right={newPlanButton} />
 
       <div className="mt-3 space-y-3">
+        <StaleStrip error={error} fetchedAt={fetchedAt} onRetry={refresh} />
         <ArcHeader
           plan={plan}
           phase={currentPhase}

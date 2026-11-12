@@ -13,7 +13,9 @@ import {
   fillTemplate,
   type WorkoutDefinition,
 } from "@/lib/guided-workout";
-import { artPathFor } from "@/lib/exercise-art";
+import { guideFor } from "@/lib/exercise-guide";
+import ExerciseVisual, { hasExerciseVisual } from "./exercise-visual";
+import HowToSheet from "./how-to-sheet";
 import { useT, useLang } from "@/app/features-provider";
 import { fmtDate, type Lang } from "@/lib/i18n";
 import type { DictKey } from "@/lib/dict";
@@ -92,6 +94,8 @@ function WorkoutPreview({
   const lang = useLang();
   const min = t("common.min");
   const [rounds, setRounds] = useState<number[]>(data.definition.blocks.map((b) => b.rounds));
+  // Tap an exercise to see how it's done — before the clock is running.
+  const [howTo, setHowTo] = useState<{ name: string; art?: string; note?: string } | null>(null);
 
   // The definition actually played — the stepper tweaks live only here.
   const effectiveDef = useMemo<WorkoutDefinition>(
@@ -178,19 +182,34 @@ function WorkoutPreview({
                   </div>
                 </div>
                 <div className="space-y-1">
-                  {b.exercises.map((e, ei) => (
-                    <div key={ei} className="flex items-center gap-2">
-                      {artPathFor(e.name, e.art) && (
-                        /* eslint-disable-next-line @next/next/no-img-element */
-                        <img src={artPathFor(e.name, e.art)!} alt="" className="w-8 h-8 object-contain flex-shrink-0" />
-                      )}
-                      <p className="text-xs font-bold text-ink flex-1 min-w-0">{e.name}</p>
-                      <p className="text-[10px] text-sage font-bold tabular-nums flex-shrink-0">
-                        {e.mode === "time" ? fmtSec(e.workSec!, min) : `${e.reps} ${t("common.reps")}`}
-                        {e.restSec ? ` · ${t("common.rest")} ${fmtSec(e.restSec, min)}` : ""}
-                      </p>
-                    </div>
-                  ))}
+                  {b.exercises.map((e, ei) => {
+                    const known = hasExerciseVisual(e.name, e.art) || !!guideFor(e.name, e.art, lang);
+                    const row = (
+                      <>
+                        {hasExerciseVisual(e.name, e.art) && (
+                          <ExerciseVisual name={e.name} art={e.art} animate={false} className="w-12 h-12 flex-shrink-0 rounded-lg bg-cream border border-shade" />
+                        )}
+                        <span className="text-sm font-bold text-ink flex-1 min-w-0 text-left">{e.name}</span>
+                        <span className="text-[11px] text-sage font-bold tabular-nums flex-shrink-0">
+                          {e.mode === "time" ? fmtSec(e.workSec!, min) : `${e.reps} ${t("common.reps")}`}
+                          {e.restSec ? ` · ${t("common.rest")} ${fmtSec(e.restSec, min)}` : ""}
+                        </span>
+                      </>
+                    );
+                    return known ? (
+                      <button
+                        key={ei}
+                        type="button"
+                        onClick={() => setHowTo({ name: e.name, art: e.art, note: e.note })}
+                        className="w-full flex items-center gap-2 min-h-11 rounded-lg hover:bg-ghost"
+                        aria-label={`${t("guide.open")}: ${e.name}`}
+                      >
+                        {row}
+                      </button>
+                    ) : (
+                      <div key={ei} className="flex items-center gap-2 min-h-11">{row}</div>
+                    );
+                  })}
                 </div>
                 {b.exercises.some((e) => e.note) && (
                   <div className="mt-1.5 pt-1.5 border-t border-dashed border-shade space-y-0.5">
@@ -258,6 +277,7 @@ function WorkoutPreview({
           </div>
         </div>
       </div>
+      {howTo && <HowToSheet name={howTo.name} art={howTo.art} note={howTo.note} onClose={() => setHowTo(null)} />}
     </div>
   );
 }

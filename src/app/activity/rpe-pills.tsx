@@ -10,8 +10,8 @@ import { useT } from "@/app/features-provider";
  */
 const PILL_BG = [
   "bg-sprout", "bg-sprout", "bg-sprout",
-  "bg-[#faeed8]", "bg-[#faeed8]", "bg-[#faeed8]",
-  "bg-[#f7d9b0]", "bg-[#f7d9b0]",
+  "bg-sun-soft", "bg-sun-soft", "bg-sun-soft",
+  "bg-peach", "bg-peach",
   "bg-clay-soft", "bg-clay-soft",
 ];
 

@@ -123,6 +123,13 @@ export const en = {
   "equipment.add": "Add",
   "equipment.saveFailed": "Couldn't save — try again.",
   "equipment.commonKit": "Common kit",
+
+  // Added Nov 2026 — validation and failure messages
+  "settings.nameRequired": "Enter your name.",
+  "settings.timezoneRequired": "Pick a timezone.",
+  "settings.maxHrInvalid": "Enter a value between 100 and 230, or leave it blank.",
+  "settings.feedLinkFailed": "Couldn't create the link — try again.",
+  "settings.logoutFailed": "Couldn't log out — try again.",
 } as const;
 
 export const de: Partial<Record<keyof typeof en, string>> = {
@@ -246,6 +253,13 @@ export const de: Partial<Record<keyof typeof en, string>> = {
   "equipment.add": "Hinzufügen",
   "equipment.saveFailed": "Speichern fehlgeschlagen — versuch es noch einmal.",
   "equipment.commonKit": "Übliche Ausrüstung",
+
+  // Added Nov 2026 — validation and failure messages
+  "settings.nameRequired": "Gib deinen Namen ein.",
+  "settings.timezoneRequired": "Wähl eine Zeitzone.",
+  "settings.maxHrInvalid": "Gib einen Wert zwischen 100 und 230 ein oder lass das Feld leer.",
+  "settings.feedLinkFailed": "Link konnte nicht erstellt werden — versuch es noch einmal.",
+  "settings.logoutFailed": "Abmelden fehlgeschlagen — versuch es noch einmal.",
 };
 
 export const es: Partial<Record<keyof typeof en, string>> = {
@@ -369,4 +383,11 @@ export const es: Partial<Record<keyof typeof en, string>> = {
   "equipment.add": "Añadir",
   "equipment.saveFailed": "No se pudo guardar — inténtalo de nuevo.",
   "equipment.commonKit": "Equipo habitual",
+
+  // Added Nov 2026 — validation and failure messages
+  "settings.nameRequired": "Escribe tu nombre.",
+  "settings.timezoneRequired": "Elige una zona horaria.",
+  "settings.maxHrInvalid": "Introduce un valor entre 100 y 230, o déjalo vacío.",
+  "settings.feedLinkFailed": "No se pudo crear el enlace — inténtalo de nuevo.",
+  "settings.logoutFailed": "No se pudo cerrar la sesión — inténtalo de nuevo.",
 };

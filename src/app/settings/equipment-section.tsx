@@ -1,8 +1,12 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { COMMON_EQUIPMENT, equipmentLabel } from "@/lib/equipment";
 import { useT } from "@/app/features-provider";
+import { apiErrorMessage, apiJson, jsonInit, useApi } from "@/lib/use-api";
+import { LoadError, StaleStrip } from "@/app/components/load-state";
+
+const EQUIPMENT_URL = "/api/profile/equipment";
 
 /**
  * Kit the athlete owns, so Brocco prescribes around it.
@@ -11,38 +15,33 @@ import { useT } from "@/app/features-provider";
  * you add and remove, free text rather than a fixed menu — because it is the
  * same problem: telling the coach what you have so it stops guessing. The
  * suggestions are a shortcut, not a whitelist.
+ *
+ * Every save REPLACES the stored list with what is on screen, so the list is
+ * only editable once it has actually been loaded: a failed load is an error
+ * with a retry, never an empty list (saving from that would wipe the real one).
  */
 export function EquipmentSection() {
   const t = useT();
-  const [equipment, setEquipment] = useState<string[]>([]);
+  const { data, error: loadError, fetchedAt, refresh, mutate } = useApi<{ equipment?: string[] }>(EQUIPMENT_URL);
   const [input, setInput] = useState("");
-  const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
-    fetch("/api/profile/equipment")
-      .then((r) => (r.ok ? r.json() : { equipment: [] }))
-      .then((d) => setEquipment(d.equipment || []))
-      .catch(() => {})
-      .finally(() => setLoaded(true));
-  }, []);
+  const loaded = data != null;
+  const equipment = data?.equipment || [];
 
   async function save(next: string[]) {
-    const prev = equipment;
-    setEquipment(next); // optimistic — the list is the control
+    if (!loaded) return;
+    const prev = mutate({ equipment: next }); // optimistic — the list is the control
     setError(null);
     try {
-      const res = await fetch("/api/profile/equipment", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ equipment: next }),
-      });
-      if (!res.ok) throw new Error();
-      const d = await res.json();
-      setEquipment(d.equipment || next);
-    } catch {
-      setEquipment(prev);
-      setError(t("equipment.saveFailed"));
+      const d = await apiJson<{ equipment?: string[] }>(EQUIPMENT_URL, jsonInit("PUT", { equipment: next }));
+      mutate({ equipment: d.equipment || next });
+      // Also cancels a GET that was in flight before the save — its (older)
+      // answer must not land on top of the list we just stored.
+      void refresh();
+    } catch (e) {
+      mutate(prev);
+      setError(apiErrorMessage(e, t("equipment.saveFailed")));
     }
   }
 
@@ -64,6 +63,9 @@ export function EquipmentSection() {
         {t("equipment.blurb")}
       </p>
 
+      {!loaded && loadError && <LoadError error={loadError} onRetry={refresh} compact />}
+      {loaded && <StaleStrip error={loadError} fetchedAt={fetchedAt} onRetry={refresh} className="mb-2" />}
+
       {loaded && equipment.length > 0 && (
         <div className="flex flex-wrap gap-1.5 mb-2">
           {equipment.map((item) => (
@@ -75,7 +77,7 @@ export function EquipmentSection() {
               <button
                 onClick={() => save(equipment.filter((x) => x !== item))}
                 aria-label={t("equipment.remove").replace("{item}", item)}
-                className="w-4 h-4 flex items-center justify-center rounded-full text-moss hover:text-clay"
+                className="tap-target w-4 h-4 flex items-center justify-center rounded-full text-moss hover:text-clay"
               >
                 ×
               </button>
@@ -84,6 +86,7 @@ export function EquipmentSection() {
         </div>
       )}
 
+      {loaded && (
       <div className="flex gap-2">
         <input
           value={input}
@@ -101,8 +104,9 @@ export function EquipmentSection() {
           {t("equipment.add")}
         </button>
       </div>
+      )}
 
-      {error && <p className="text-[11px] text-clay font-bold mt-1.5">{error}</p>}
+      {error && <p role="alert" className="text-[11px] text-clay font-bold mt-1.5">{error}</p>}
 
       {loaded && suggestions.length > 0 && (
         <div className="mt-2.5">

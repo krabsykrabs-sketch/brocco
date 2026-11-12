@@ -6,6 +6,7 @@ import { format } from "date-fns";
 import { isCompatibleType } from "@/lib/activity-types";
 import { userTranslator } from "@/lib/i18n-server";
 import { EDITABLE_ACTIVITY_TYPES } from "@/app/activity/activity-type-options";
+import { changedStravaOwnedFields, mergeEditedFields } from "@/lib/strava-merge";
 
 // Day-based: find a planned workout on the same date whose SPORT matches
 // the activity — the same isCompatibleType rule every other surface uses.
@@ -221,6 +222,20 @@ export async function PATCH(
     } else {
       data.paceSecondsPerKm = null;
       data.avgPacePerKm = null;
+    }
+  }
+
+  // Remember which Strava-owned columns the athlete actually changed, so the
+  // next webhook update / auto-sync / backfill leaves them alone (the upsert
+  // used to put Strava's values straight back). Compared by value: the edit
+  // sheet sends the whole form, and an untouched name must stay Strava's.
+  if (existing.stravaId) {
+    const changed = changedStravaOwnedFields(
+      existing as unknown as Record<string, unknown>,
+      data as Record<string, unknown>
+    );
+    if (changed.length > 0) {
+      data.userEditedFields = mergeEditedFields(existing.userEditedFields, changed);
     }
   }
 

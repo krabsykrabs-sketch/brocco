@@ -4,6 +4,7 @@ import { useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense } from "react";
 import { useT } from "@/app/features-provider";
+import { clearApiCache } from "@/lib/use-api";
 
 function SignupForm() {
   const t = useT();
@@ -35,6 +36,7 @@ function SignupForm() {
         return;
       }
 
+      clearApiCache(); // nothing cached for a previous session on this phone may carry over
       router.push("/");
       router.refresh();
     } catch {
@@ -52,6 +54,10 @@ function SignupForm() {
         </label>
         <input
           id="access-code"
+          autoComplete="off"
+          autoCapitalize="none"
+          autoCorrect="off"
+          spellCheck={false}
           type="text"
           value={accessCode}
           onChange={(e) => setAccessCode(e.target.value)}
@@ -67,6 +73,7 @@ function SignupForm() {
         </label>
         <input
           id="name"
+          autoComplete="given-name"
           type="text"
           value={name}
           onChange={(e) => setName(e.target.value)}
@@ -82,6 +89,11 @@ function SignupForm() {
         </label>
         <input
           id="email"
+          autoComplete="email"
+          inputMode="email"
+          autoCapitalize="none"
+          autoCorrect="off"
+          spellCheck={false}
           type="email"
           value={email}
           onChange={(e) => setEmail(e.target.value)}
@@ -97,6 +109,7 @@ function SignupForm() {
         </label>
         <input
           id="password"
+          autoComplete="new-password"
           type="password"
           value={password}
           onChange={(e) => setPassword(e.target.value)}
@@ -129,7 +142,7 @@ export default function SignupPage() {
       <div className="w-full max-w-sm sticker-lg p-6">
         <div className="text-center mb-8">
           {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img src="/brand/brocco-runner.png" alt={t("auth.mascotAlt")} className="h-32 mx-auto mb-4" />
+          <img src="/brand/brocco-runner.png" alt={t("auth.mascotAlt")} width={411} height={540} className="h-32 w-auto mx-auto mb-4" />
           <h1 className="text-2xl font-extrabold text-ink">{t("auth.joinTitle")}</h1>
           <p className="text-moss text-sm mt-1">{t("auth.inviteNeeded")}</p>
         </div>

@@ -28,7 +28,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: npm
 
       - name: Install dependencies
@@ -58,6 +58,23 @@ jobs:
 
       - name: Recurrence fixture tests (hostile timezone)
         run: TZ=Pacific/Kiritimati npx tsx scripts/dev-check-recurrence.ts
+
+      - name: Token encryption fixtures (GCM + legacy CBC)
+        run: npx tsx scripts/dev-check-token-crypto.ts
+
+      - name: Strava re-import merge fixtures
+        run: npx tsx scripts/dev-check-strava-merge.ts
+
+      - name: Backend validation / wall-clock fixtures
+        run: npx tsx scripts/dev-check-backend-validation.ts
+
+      - name: Backend validation / wall-clock fixtures (hostile timezone)
+        run: TZ=Pacific/Kiritimati npx tsx scripts/dev-check-backend-validation.ts
+
+      - name: Exercise figures (structure) and how-to texts (coverage)
+        run: |
+          npx tsx scripts/render-figures.ts --check
+          npx tsx scripts/dev-check-exercise-library.ts
 
       - name: Build
         run: npx next build

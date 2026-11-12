@@ -19,6 +19,9 @@ import { weekTrainingFigures } from "@/lib/week-training";
 import { sportProfile, totalMinutes } from "@/lib/sport";
 import { serverTranslator, type ServerT } from "@/lib/i18n-server";
 import { resolveLang } from "@/lib/i18n";
+import { plannedKmForCurrentWeek } from "@/lib/week-plan-km";
+import { describePlannedKm } from "@/lib/planned-km";
+import { quoteUntrusted, cleanUntrusted, proseLanguageLine, UNTRUSTED_LEGEND } from "@/lib/prompt-text";
 
 const anthropic = new Anthropic();
 
@@ -40,7 +43,7 @@ export async function GET(request: NextRequest) {
   const today = todayInTimezone(profile.timezone);
   const todayDate = parseWall(today);
   const force = new URL(request.url).searchParams.get("refresh") === "1";
-  // A forced refresh is an Opus call the client can trigger at will — cap it.
+  // A forced refresh is a model call the client can trigger at will — cap it.
   if (force && !rateLimit(`briefing-refresh:${userId}`, 10, 60 * 60 * 1000)) {
     return NextResponse.json({ error: t("api.briefing.tooManyRefreshes") }, { status: 429 });
   }
@@ -80,26 +83,39 @@ export async function GET(request: NextRequest) {
   const { runKm: weekRunKm, activities: weekActs } = await weekTrainingFigures(userId, today);
   const sp = sportProfile(profile.primarySport);
 
-  let dataBlock = `Today (${format(todayDate, "EEEE, MMMM d")}):\n${renderAgendaText(agenda)}\n`;
+  // Planned km for the week by the one shared rule (lib/planned-km.ts) —
+  // the same figure the chat context, the opener and the weekly review use.
+  const plannedWeek = activePlan ? await plannedKmForCurrentWeek(userId, today) : null;
+
+  // Event titles and locations are athlete-typed free text: quoted as data.
+  const agendaForPrompt = {
+    ...agenda,
+    events: agenda.events.map((e) => ({
+      ...e,
+      title: quoteUntrusted(e.title, 100),
+      location: e.location ? cleanUntrusted(e.location, 80) : e.location,
+    })),
+  };
+  let dataBlock = `Today (${format(todayDate, "EEEE, MMMM d")}):\n${renderAgendaText(agendaForPrompt)}\n`;
   // Sessions and minutes for a climber/cyclist — "Running this week: 0.0km"
   // was the first line of every briefing they got.
   dataBlock += sp.sessionsBased
     ? `\nTraining this week so far: ${weekActs.length} session${weekActs.length === 1 ? "" : "s"}, ${totalMinutes(weekActs)} minutes${weekRunKm > 0 ? ` (incl. ${weekRunKm.toFixed(1)}km running)` : ""}.`
-    : `\nRunning this week so far: ${weekRunKm.toFixed(1)}km.`;
+    : `\nRunning this week so far: ${weekRunKm.toFixed(1)}km${plannedWeek && plannedWeek.source !== "none" ? ` of ${describePlannedKm(plannedWeek)}` : ""}.`;
   if (activePlan) {
     dataBlock += ` Active plan: "${activePlan.name}"${activePlan.raceDate ? ` (race ${format(new Date(activePlan.raceDate), "MMM d")})` : ""}.`;
   }
   if (latestActivity) {
-    dataBlock += `\nLatest synced activity: ${latestActivity.activityType} "${latestActivity.name}" ${latestActivity.distanceKm ? `${Number(latestActivity.distanceKm).toFixed(1)}km` : ""} ${latestActivity.avgPacePerKm || ""}.`;
+    dataBlock += `\nLatest synced activity: ${latestActivity.activityType} ${quoteUntrusted(latestActivity.name)} ${latestActivity.distanceKm ? `${Number(latestActivity.distanceKm).toFixed(1)}km` : ""} ${latestActivity.avgPacePerKm || ""}.`;
   }
   if (birthdays.length > 0) {
-    dataBlock += `\nUpcoming birthdays: ${birthdays.map((b) => `${b.title} ${b.daysUntil === 0 ? "TODAY" : `in ${b.daysUntil}d`}`).join(", ")}.`;
+    dataBlock += `\nUpcoming birthdays: ${birthdays.map((b) => `${quoteUntrusted(b.title)} ${b.daysUntil === 0 ? "TODAY" : `in ${b.daysUntil}d`}`).join(", ")}.`;
   }
 
   dataBlock += await renderWeeklyGoalsLine(userId, profile.timezone);
 
   let content: string;
-  const systemPrompt = `You are Brocco, a broccoli who is ${user?.name || "the user"}'s ${sp.coachNoun} and life assistant. Write the morning briefing for the top of their Today screen: 2-3 short sentences summarizing the day — appointments, today's workout, due tasks — plus anything genuinely worth flagging (a conflict, an overdue item, a birthday coming up, yesterday's session worth a nod). Plain text, no markdown, no greeting, no status tags, no questions. Direct and specific; mention times. NUMBERS: quote only distances that appear in the data below, exactly as written — never calculate, sum or estimate one, and never add bike kilometres to running kilometres${sp.sessionsBased ? "; this athlete trains in sessions and minutes — don't talk in kilometres unless the data lists running" : ""}. If the day is empty, say so briefly and point at the week's training. Today is ${format(todayDate, "EEEE, MMMM d, yyyy")}.`;
+  const systemPrompt = `You are Brocco, a broccoli who is ${user?.name || "the user"}'s ${sp.coachNoun} and life assistant. Write the morning briefing for the top of their Today screen: 2-3 short sentences summarizing the day — appointments, today's workout, due tasks — plus anything genuinely worth flagging (a conflict, an overdue item, a birthday coming up, yesterday's session worth a nod). Plain text, no markdown, no greeting, no status tags, no questions. Direct and specific; mention times. NUMBERS: quote only distances that appear in the data below, exactly as written — never calculate, sum or estimate one, and never add bike kilometres to running kilometres${sp.sessionsBased ? "; this athlete trains in sessions and minutes — don't talk in kilometres unless the data lists running" : ""}. If the day is empty, say so briefly and point at the week's training. ${UNTRUSTED_LEGEND} Today is ${format(todayDate, "EEEE, MMMM d, yyyy")}.${proseLanguageLine(profile.language)}`;
 
   try {
     // Same distance check as the opener — this text is generated from a data
@@ -107,7 +123,7 @@ export async function GET(request: NextRequest) {
     const checked = await generateNumberChecked(dataBlock, [], "briefing", async (correction) => {
       const response = await anthropic.messages.create({
         model: COACH_MODEL,
-        // Opus 5 thinks by default and thinking shares this cap — 220 would
+        // The model thinks by default and thinking shares this cap — 220 would
         // truncate. Low effort suits a short daily blurb.
         max_tokens: 4000,
         output_config: { effort: "low" },

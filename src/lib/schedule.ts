@@ -72,8 +72,11 @@ export function todayInTimezone(tz: string): string {
   return dateInTimezone(new Date(), tz);
 }
 
-/** Current wall-clock "yyyy-MM-ddTHH:mm" in the user's IANA timezone. */
-export function nowInTimezone(tz: string): string {
+/**
+ * Wall-clock "yyyy-MM-ddTHH:mm" of a real instant, as seen in the given IANA
+ * timezone. Falls back to UTC for an unknown zone.
+ */
+export function wallInTimezone(instant: Date, tz: string): string {
   try {
     const parts = new Intl.DateTimeFormat("en-CA", {
       timeZone: tz,
@@ -83,12 +86,26 @@ export function nowInTimezone(tz: string): string {
       day: "2-digit",
       hour: "2-digit",
       minute: "2-digit",
-    }).formatToParts(new Date());
+    }).formatToParts(instant);
     const get = (type: string) => parts.find((p) => p.type === type)?.value || "00";
     return `${get("year")}-${get("month")}-${get("day")}T${get("hour") === "24" ? "00" : get("hour")}:${get("minute")}`;
   } catch {
-    return new Date().toISOString().slice(0, 16);
+    return instant.toISOString().slice(0, 16);
   }
+}
+
+/** Current wall-clock "yyyy-MM-ddTHH:mm" in the user's IANA timezone. */
+export function nowInTimezone(tz: string): string {
+  return wallInTimezone(new Date(), tz);
+}
+
+/**
+ * A real instant converted to the UTC-anchored wall-time Date this app
+ * stores (events' startAt, manual activities' startDateLocal): 22:30 in
+ * Los Angeles becomes a Date whose UTC fields read 22:30 that same day.
+ */
+export function wallClockDate(instant: Date, tz: string): Date {
+  return parseWall(wallInTimezone(instant, tz));
 }
 
 const WEEKDAY_FMT = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];

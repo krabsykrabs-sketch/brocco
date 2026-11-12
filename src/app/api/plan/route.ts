@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { getSession } from "@/lib/session";
 import { prisma } from "@/lib/db";
-import { format } from "date-fns";
+import { activityDayKey, planActivityRange } from "@/lib/plan-progress";
 
 // GET /api/plan — Get active plan for current user
 export async function GET() {
@@ -47,11 +47,12 @@ export async function GET() {
     return NextResponse.json({ plan: null });
   }
 
-  // Fetch all activities in the plan's date range, grouped by date
+  // Fetch all activities in the plan's date range (last day included),
+  // grouped by date
   const planActivities = await prisma.activity.findMany({
     where: {
       userId: session.userId,
-      startDateLocal: { gte: plan.startDate, lte: plan.endDate },
+      startDateLocal: planActivityRange(plan.startDate, plan.endDate),
     },
     orderBy: { startDateLocal: "asc" },
     select: {
@@ -69,7 +70,7 @@ export async function GET() {
 
   const activitiesByDate: Record<string, typeof planActivities> = {};
   for (const a of planActivities) {
-    const dateStr = format(new Date(a.startDateLocal), "yyyy-MM-dd");
+    const dateStr = activityDayKey(a.startDateLocal);
     if (!activitiesByDate[dateStr]) activitiesByDate[dateStr] = [];
     activitiesByDate[dateStr].push(a);
   }

@@ -57,6 +57,7 @@ export async function POST(request: NextRequest) {
     session.userId = user.id;
     session.email = user.email;
     session.epoch = user.sessionEpoch;
+    session.refreshedAt = Date.now();
     await session.save();
 
     return NextResponse.json({ ok: true, userId: user.id });

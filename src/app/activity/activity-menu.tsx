@@ -36,7 +36,7 @@ export default function ActivityMenu({ onEdit, onDelete }: { onEdit: () => void;
         aria-label={t("activity.moreActions")}
         aria-haspopup="menu"
         aria-expanded={open}
-        className="w-9 h-9 flex items-center justify-center bg-card border-2 border-ink rounded-xl text-ink text-lg font-extrabold leading-none shadow-[2px_2px_0_var(--color-shade)] sticker-press"
+        className="tap-target w-9 h-9 flex items-center justify-center bg-card border-2 border-ink rounded-xl text-ink text-lg font-extrabold leading-none shadow-[2px_2px_0_var(--color-shade)] sticker-press"
       >
         ⋯
       </button>

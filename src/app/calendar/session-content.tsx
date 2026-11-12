@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { useT, useFmt } from "@/app/features-provider";
-import { artPathFor } from "@/lib/exercise-art";
+import ExerciseVisual, { hasExerciseVisual } from "@/app/workout/exercise-visual";
 import type { WorkoutBlock, WorkoutDefinition, WorkoutExercise } from "@/lib/guided-workout";
 
 /** What GET /api/guided-workouts?plannedWorkoutId= hands back for one session. */
@@ -54,12 +54,10 @@ function exerciseAmount(e: WorkoutExercise): string {
 }
 
 function ExerciseRow({ exercise, yoga }: { exercise: WorkoutExercise; yoga: boolean }) {
-  const art = artPathFor(exercise.name, exercise.art);
   return (
     <div className="flex items-center gap-2 py-1">
-      {art && (
-        // eslint-disable-next-line @next/next/no-img-element
-        <img src={art} alt="" width={32} height={32} className="w-8 h-8 flex-shrink-0 rounded-md border border-shade bg-paper object-contain" />
+      {hasExerciseVisual(exercise.name, exercise.art) && (
+        <ExerciseVisual name={exercise.name} art={exercise.art} animate={false} className="w-10 h-10 flex-shrink-0 rounded-md border border-shade bg-cream" />
       )}
       <div className="flex-1 min-w-0">
         <p className="text-xs font-bold text-ink leading-tight truncate">{exercise.name}</p>

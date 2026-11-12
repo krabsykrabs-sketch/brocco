@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { useT } from "@/app/features-provider";
 import { emitToast } from "@/lib/toast";
+import { apiFetch } from "@/lib/use-api";
 import { emitDataChanged } from "@/lib/capture-context";
 
 /**
@@ -18,7 +19,7 @@ export function ResolveButtons({ workoutId, compact = false }: { workoutId: stri
   async function resolve(outcome: "done" | "skipped") {
     setBusy(outcome);
     try {
-      const res = await fetch(`/api/workouts/${workoutId}/resolve`, {
+      const res = await apiFetch(`/api/workouts/${workoutId}/resolve`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ outcome }),
@@ -36,10 +37,12 @@ export function ResolveButtons({ workoutId, compact = false }: { workoutId: stri
     }
   }
 
-  const size = compact ? "px-2 py-0.5 text-[11px]" : "px-2.5 py-1 text-xs";
+  // Visual size stays small; .tap-target gives each button a 44px hit box
+  // (these get pressed with a sweaty thumb right after a session).
+  const size = compact ? "tap-target px-2 py-0.5 text-[11px]" : "tap-target px-2.5 py-1 text-xs";
   return (
     <div
-      className="flex items-center gap-1.5"
+      className="flex items-center gap-3"
       onClick={(e) => { e.preventDefault(); e.stopPropagation(); }}
     >
       <button onClick={() => resolve("done")} disabled={busy !== null} className={`btn-brocco ${size} disabled:opacity-50`}>

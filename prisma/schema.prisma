@@ -40,6 +40,7 @@ model User {
   guidedWorkoutSessions GuidedWorkoutSession[]
   recipes           Recipe[]
   weeklyGoals       WeeklyGoal[]
+  exerciseFeedback  ExerciseFeedback[]
   activityTombstones ActivityTombstone[]
 
   @@map("users")
@@ -58,7 +59,12 @@ model UserProfile {
   stravaRefreshToken    String?  @map("strava_refresh_token")
   stravaAthleteId       String?  @map("strava_athlete_id")
   stravaTokenExpiresAt  DateTime? @map("strava_token_expires_at")
+  // Sync CURSOR: everything recorded up to here is stored. Advanced only
+  // after a pass with no per-activity store errors.
   stravaLastSyncAt      DateTime? @map("strava_last_sync_at")
+  // Sync LEASE: set while a pass runs, cleared after; a stale value (crash)
+  // expires on its own — see claimStravaSync in lib/strava.ts.
+  stravaSyncClaimedAt   DateTime? @map("strava_sync_claimed_at")
   // Sync health: last failure message (null = healthy) and whether the
   // token is dead (revoked/expired refresh) so the UI can prompt reconnect
   // instead of the user's runs just silently stopping.
@@ -269,6 +275,9 @@ model Activity {
   perceivedEffort   Int?          @map("perceived_effort")
   // Free-text the athlete adds after the fact ("legs heavy", "new shoes")
   notes             String?
+  // Columns the athlete corrected by hand (PATCH /api/activities/[id]) —
+  // the Strava upsert skips these on re-import. See lib/strava-merge.ts.
+  userEditedFields  String[]      @default([]) @map("user_edited_fields")
   startDate         DateTime      @map("start_date")
   startDateLocal    DateTime      @map("start_date_local")
   splits            Json?         @db.JsonB
@@ -355,6 +364,13 @@ model ChatSession {
   /// reasons, follow-ups) — Brocco's cross-day conversation memory.
   /// Empty string = summarized, nothing worth keeping (won't retry).
   summary   String?
+  /// Notes on the part of a LIVE thread that has slid out of the replay
+  /// window (the chat replays only the last ~40 messages). Folded forward
+  /// one block at a time; injected at the head of the replayed history.
+  runningSummary             String? @map("running_summary")
+  /// Last message covered by runningSummary — also the compare-and-swap key
+  /// that keeps two concurrent requests from folding the same block twice.
+  summarizedThroughMessageId String? @map("summarized_through_message_id") @db.Uuid
   createdAt DateTime        @default(now()) @map("created_at")
   updatedAt DateTime        @updatedAt @map("updated_at")
 
@@ -809,4 +825,24 @@ model WeeklyGoalCredit {
   @@unique([goalId, activityId])
   @@index([activityId])
   @@map("weekly_goal_credits")
+}
+
+/// What athletes couldn't follow in a guided workout. `unclear`: they tapped
+/// "this picture isn't clear" on an exercise. `missing`: a workout named an
+/// exercise we have no figure for. One row per (user, kind, exercise) with a
+/// counter, so the list reads as "what to draw or fix next".
+model ExerciseFeedback {
+  id        String   @id @default(uuid()) @db.Uuid
+  userId    String   @map("user_id") @db.Uuid
+  kind      String   @db.VarChar(16)
+  name      String   @db.VarChar(80)
+  slug      String?  @db.VarChar(80)
+  count     Int      @default(1)
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, kind, name])
+  @@map("exercise_feedback")
 }

@@ -2,6 +2,7 @@ import { prisma } from "@/lib/db";
 import { encryptToken, decryptTokenDetailed } from "@/lib/strava";
 import { wallDateString, addDaysWall, parseWall, todayInTimezone } from "@/lib/schedule";
 import type { PlannedWorkout } from "@prisma/client";
+import { fetchWithTimeout } from "@/lib/fetch-timeout";
 
 /**
  * Watch sync via intervals.icu.
@@ -76,7 +77,7 @@ async function api(
   path: string,
   body?: unknown
 ): Promise<{ ok: boolean; status: number; data: unknown }> {
-  const res = await fetch(`${BASE}${path}`, {
+  const res = await fetchWithTimeout(`${BASE}${path}`, {
     method,
     headers: {
       Authorization: authHeader(apiKey),

@@ -15,10 +15,51 @@ const CONSOLIDATE_ABOVE_CHARS = 6000;
 const TARGET_CHARS = 3500;
 
 /**
- * Keys starting with "_" are bookkeeping (the pre-consolidation backup) and
+ * Keys starting with "_" are bookkeeping (the pre-consolidation backups) and
  * never reach the prompt.
+ *
+ * Two backups are kept. ARCHIVE_KEY is the version just before the LATEST
+ * consolidation. ORIGINAL_KEY is the version before the FIRST one — what the
+ * coach and the athlete actually wrote, before any model rewrote it. Only
+ * the previous version used to be kept, so the second consolidation replaced
+ * the original with an already-condensed copy and the source text was gone.
  */
-const ARCHIVE_KEY = "_before_consolidation";
+export const ARCHIVE_KEY = "_before_consolidation";
+export const ORIGINAL_KEY = "_original_before_consolidation";
+/** Per-backup size cap (characters of JSON). Two backups ≈ 100 kB worst case in a jsonb column. */
+export const ARCHIVE_MAX_CHARS = 50000;
+
+/** A backup that fits is stored as-is; an oversized one as its truncated JSON text, flagged. */
+function capArchive(value: unknown): unknown {
+  const json = JSON.stringify(value) ?? "null";
+  if (json.length <= ARCHIVE_MAX_CHARS) return value;
+  return { _truncated: true, json: json.slice(0, ARCHIVE_MAX_CHARS) };
+}
+
+/**
+ * The notes object to store after a consolidation: the condensed notes plus
+ * both backups. Pure — tested in scripts/dev-check-llm-layer.ts.
+ *
+ * @param current   the notes as stored now (may already hold backups)
+ * @param condensed the model's compact rewrite
+ */
+export function buildConsolidatedNotes(
+  current: Record<string, unknown>,
+  condensed: Record<string, unknown>
+): Record<string, unknown> {
+  const visible = Object.fromEntries(Object.entries(current).filter(([k]) => !k.startsWith("_")));
+  // The model has no business writing bookkeeping keys.
+  const clean = Object.fromEntries(Object.entries(condensed).filter(([k]) => !k.startsWith("_")));
+  // Never overwrite an existing first backup. Profiles consolidated before
+  // ORIGINAL_KEY existed only have ARCHIVE_KEY — the oldest text still
+  // available, so it is promoted rather than lost.
+  const original = current[ORIGINAL_KEY] ?? current[ARCHIVE_KEY] ?? visible;
+  return {
+    ...clean,
+    [ORIGINAL_KEY]: capArchive(original),
+    [ARCHIVE_KEY]: capArchive(visible),
+  };
+}
 
 export function renderCoachingNotes(raw: unknown): string {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return "";
@@ -37,7 +78,8 @@ function renderedSize(raw: unknown): number {
 /**
  * Rewrites oversized coaching notes into a compact object: durable facts
  * kept, duplicates merged, one-off and dated items that have passed dropped.
- * The previous version is kept under ARCHIVE_KEY (unrendered) so nothing is
+ * The previous version is kept under ARCHIVE_KEY and the original,
+ * pre-consolidation text under ORIGINAL_KEY (both unrendered) so nothing is
  * lost for good. Fire-and-forget: the request that triggers it still sends
  * the old notes; the next one gets the compact version.
  *
@@ -89,7 +131,7 @@ export async function consolidateCoachingNotesIfLarge(userId: string): Promise<v
 
     const updated = await prisma.userProfile.updateMany({
       where: { userId, coachingNotes: { equals: notes as Prisma.InputJsonValue } },
-      data: { coachingNotes: { ...condensed, [ARCHIVE_KEY]: visible } as Prisma.InputJsonValue },
+      data: { coachingNotes: buildConsolidatedNotes(notes as Record<string, unknown>, condensed) as Prisma.InputJsonValue },
     });
     console.log(
       `[coaching-notes] consolidated ${renderedSize(notes)} → ${renderedSize(condensed)} chars ` +

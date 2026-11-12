@@ -9,6 +9,7 @@ import { ReminderWatcher } from "./reminder-watcher";
 import { FeaturesProvider } from "./features-provider";
 import { BootSplash } from "./boot-splash";
 import ToastHost from "./toast-host";
+import { ServiceWorkerRegister } from "./sw-register";
 import { cache } from "react";
 import { getIronSession } from "iron-session";
 import { cookies } from "next/headers";
@@ -84,14 +85,16 @@ export default async function RootLayout({
       <head>
         <link rel="icon" href="/icons/icon-192.png" type="image/png" sizes="192x192" />
         <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
-        {/* Boot splash artwork must paint immediately on app launch */}
-        <link rel="preload" as="image" href="/brand/brocco-runner.png" />
+        {/* No global preload for the mascot: where it is above the fold (boot
+            splash, auth pages) it is a server-rendered <img> the preload
+            scanner already finds; everywhere else a preload was 100+ KB of
+            wasted priority on every navigation. */}
       </head>
       <body
         className={`${nunito.variable} ${geistMono.variable} antialiased bg-background text-foreground`}
       >
-        <BootSplash />
         <FeaturesProvider>
+          <BootSplash />
           {children}
           <AppFooter />
           <BottomTabBar />
@@ -103,11 +106,7 @@ export default async function RootLayout({
           <ToastHost />
           <PWAInstallBanner />
         </FeaturesProvider>
-        <script
-          dangerouslySetInnerHTML={{
-            __html: `if('serviceWorker' in navigator){navigator.serviceWorker.register('/sw.js').then(function(r){console.log('SW registered, scope:',r.scope)}).catch(function(e){console.error('SW registration failed:',e)})}`,
-          }}
-        />
+        <ServiceWorkerRegister />
       </body>
     </html>
   );

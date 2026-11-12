@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { useT } from "@/app/features-provider";
+import { clearApiCache } from "@/lib/use-api";
 
 export default function LoginPage() {
   const t = useT();
@@ -31,6 +32,9 @@ export default function LoginPage() {
         return;
       }
 
+      // A different person may be signing in on this phone: nothing cached
+      // for the previous session may leak into this one.
+      clearApiCache();
       router.push("/");
       router.refresh();
     } catch {
@@ -45,7 +49,7 @@ export default function LoginPage() {
       <div className="w-full max-w-sm sticker-lg p-6">
         <div className="text-center mb-8">
           {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img src="/brand/brocco-runner.png" alt={t("auth.mascotAlt")} className="h-36 mx-auto mb-4" />
+          <img src="/brand/brocco-runner.png" alt={t("auth.mascotAlt")} width={411} height={540} fetchPriority="high" className="h-36 w-auto mx-auto mb-4" />
           <h1 className="text-2xl font-extrabold text-ink">brocco.run</h1>
           <p className="text-moss text-sm mt-1">{t("auth.tagline")}</p>
         </div>
@@ -57,6 +61,11 @@ export default function LoginPage() {
             </label>
             <input
               id="email"
+              autoComplete="username"
+              inputMode="email"
+              autoCapitalize="none"
+              autoCorrect="off"
+              spellCheck={false}
               type="email"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
@@ -72,6 +81,7 @@ export default function LoginPage() {
             </label>
             <input
               id="password"
+              autoComplete="current-password"
               type="password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}

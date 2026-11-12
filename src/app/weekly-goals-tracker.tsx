@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useApi } from "@/lib/use-api";
+import { useT } from "@/app/features-provider";
 
 /**
  * "3 of 4 this week" — the visible half of flexible weekly goals.
@@ -22,19 +23,11 @@ export interface GoalProgress {
   provisional: { activityId: string; name: string; date: string }[];
 }
 
-export function useWeeklyGoals() {
-  const [goals, setGoals] = useState<GoalProgress[] | null>(null);
-
-  useEffect(() => {
-    let cancelled = false;
-    fetch("/api/goals")
-      .then((r) => (r.ok ? r.json() : { goals: [] }))
-      .then((d) => { if (!cancelled) setGoals(d.goals || []); })
-      .catch(() => { if (!cancelled) setGoals([]); });
-    return () => { cancelled = true; };
-  }, []);
-
-  return goals;
+export function useWeeklyGoals(): GoalProgress[] | null {
+  // A readout that renders nothing when empty — so a failed load is simply
+  // "no card", and the last good numbers stay visible offline.
+  const { data } = useApi<{ goals?: GoalProgress[] }>("/api/goals", { domains: ["activities", "plan"] });
+  return data ? data.goals || [] : null;
 }
 
 function Pips({ done, target, met }: { done: number; target: number; met: boolean }) {
@@ -80,12 +73,13 @@ export function GoalRow({ goal }: { goal: GoalProgress }) {
 export function WeeklyGoalsTracker({
   goals,
   variant = "card",
-  title = "This week",
+  title,
 }: {
   goals: GoalProgress[] | null;
   variant?: "card" | "bare";
   title?: string;
 }) {
+  const t = useT();
   if (!goals || goals.length === 0) return null;
 
   const body = (
@@ -100,7 +94,7 @@ export function WeeklyGoalsTracker({
 
   return (
     <section className="sticker px-3 py-2.5">
-      <h2 className="label-xs mb-2">{title}</h2>
+      <h2 className="label-xs mb-2">{title ?? t("today.thisWeek")}</h2>
       {body}
     </section>
   );

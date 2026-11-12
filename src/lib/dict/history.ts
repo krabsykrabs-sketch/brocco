@@ -105,6 +105,13 @@ export const en = {
   "activity.deleted": "Session deleted",
   "activity.saveFailed": "Couldn't save the changes",
   "activity.deleteFailed": "Couldn't delete the session",
+  "event.saveFailed": "Couldn't save the event",
+  "event.loadFailed": "Couldn't open the event for editing",
+  "event.deleteFailed": "Couldn't delete the event",
+  "event.deleted": "Deleted “{title}”",
+  "event.restoreFailed": "Couldn't bring the event back",
+  "event.confirmDeleteSeries": "Delete every occurrence of this event? This can't be undone.",
+  "event.confirmDeleteOccurrence": "Delete just this one occurrence? This can't be undone.",
 } as const;
 
 export const de: Partial<Record<keyof typeof en, string>> = {
@@ -204,6 +211,13 @@ export const de: Partial<Record<keyof typeof en, string>> = {
   "activity.deleted": "Einheit gelöscht",
   "activity.saveFailed": "Änderungen konnten nicht gespeichert werden",
   "activity.deleteFailed": "Einheit konnte nicht gelöscht werden",
+  "event.saveFailed": "Termin konnte nicht gespeichert werden",
+  "event.loadFailed": "Termin konnte nicht zum Bearbeiten geöffnet werden",
+  "event.deleteFailed": "Termin konnte nicht gelöscht werden",
+  "event.deleted": "„{title}“ gelöscht",
+  "event.restoreFailed": "Termin konnte nicht wiederhergestellt werden",
+  "event.confirmDeleteSeries": "Alle Termine dieser Serie löschen? Das kannst du nicht rückgängig machen.",
+  "event.confirmDeleteOccurrence": "Nur diesen einen Termin der Serie löschen? Das kannst du nicht rückgängig machen.",
 };
 
 export const es: Partial<Record<keyof typeof en, string>> = {
@@ -303,4 +317,11 @@ export const es: Partial<Record<keyof typeof en, string>> = {
   "activity.deleted": "Sesión eliminada",
   "activity.saveFailed": "No se pudieron guardar los cambios",
   "activity.deleteFailed": "No se pudo eliminar la sesión",
+  "event.saveFailed": "No se pudo guardar el evento",
+  "event.loadFailed": "No se pudo abrir el evento para editarlo",
+  "event.deleteFailed": "No se pudo eliminar el evento",
+  "event.deleted": "«{title}» eliminado",
+  "event.restoreFailed": "No se pudo recuperar el evento",
+  "event.confirmDeleteSeries": "¿Eliminar todas las repeticiones de este evento? No podrás deshacerlo.",
+  "event.confirmDeleteOccurrence": "¿Eliminar solo esta repetición? No podrás deshacerlo.",
 };

@@ -100,6 +100,48 @@ export function fmtTime(date: DateInput, lang: Lang): string {
   return toDate(date).toLocaleTimeString(localeFor(lang), { hour: "2-digit", minute: "2-digit" });
 }
 
+// --- Wall-clock values ---------------------------------------------------------
+//
+// Some stored timestamps are NOT instants: an activity's `startDateLocal` is
+// the clock on the athlete's wrist when they started, written into a UTC
+// field ("07:30 in Lisbon" is stored as 07:30Z). Formatting one in the device
+// timezone shifts it by the UTC offset — a 07:30 run reads 08:30 in Berlin and
+// an evening session lands on the next day. These formatters read the UTC
+// fields back out verbatim. Use them ONLY for wall-clock fields; true instants
+// (createdAt, lastSyncedAt…) keep using fmtDate/fmtTime.
+
+/** A bare date or zone-less datetime is taken as written; everything else is already UTC-encoded. */
+function toWallDate(d: DateInput): Date {
+  if (d instanceof Date) return d;
+  if (typeof d === "string") {
+    if (/^\d{4}-\d{2}-\d{2}$/.test(d)) return new Date(`${d}T00:00:00Z`);
+    if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?$/.test(d)) return new Date(`${d}Z`);
+  }
+  return new Date(d);
+}
+
+export function fmtWallDate(
+  date: DateInput,
+  lang: Lang,
+  opts: Intl.DateTimeFormatOptions = { day: "numeric", month: "short" },
+): string {
+  return toWallDate(date).toLocaleDateString(localeFor(lang), { ...opts, timeZone: "UTC" });
+}
+
+export function fmtWallTime(date: DateInput, lang: Lang): string {
+  return toWallDate(date).toLocaleTimeString(localeFor(lang), { hour: "2-digit", minute: "2-digit", timeZone: "UTC" });
+}
+
+/** "yyyy-MM-dd" of a wall-clock value — the calendar day it happened on, wherever the device is. */
+export function wallDateKey(date: DateInput): string {
+  return toWallDate(date).toISOString().slice(0, 10);
+}
+
+/** "yyyy-MM-ddTHH:mm" of a wall-clock value, the shape a datetime-local input wants. */
+export function wallDateTimeInput(date: DateInput): string {
+  return toWallDate(date).toISOString().slice(0, 16);
+}
+
 /**
  * `digits` is the number of decimals shown (like `toFixed`); pass a smaller
  * `minDigits` to drop trailing zeros ("1.5 km" rather than "1.50 km").

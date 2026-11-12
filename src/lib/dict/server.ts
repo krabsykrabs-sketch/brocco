@@ -48,6 +48,8 @@ export const en = {
   "api.chat.sessionNotFound": "Session not found",
   "api.chat.failed": "Something went wrong on my side — try that again.",
   "api.chat.done": "Done ✓",
+  "api.chat.interrupted": "I was interrupted before I could finish this reply. The changes shown above were already made — tell me if you'd like me to carry on.",
+  "api.chat.interruptedNoChanges": "I was interrupted before I could finish this reply, and nothing was changed yet — please ask me again.",
 
   // Briefing / weekly review / opener
   "api.briefing.tooManyRefreshes": "Too many refreshes — the briefing is fresh enough.",
@@ -137,6 +139,8 @@ export const en = {
   "notify.field.goal_time": "goal time",
   "notify.field.timezone": "timezone",
   "notify.field.primary_sport": "primary sport",
+  "notify.field.hr_max_bpm": "max heart rate",
+  "notify.healthResolved": "Marked as resolved: {detail}",
   "notify.field.equipment": "equipment ({count})",
   "notify.goalSet": "Weekly goal: {label} {target}× this week",
   "notify.goalSetDone": "Weekly goal: {label} {target}× this week ({done} already done)",
@@ -208,6 +212,8 @@ export const de: Partial<Record<keyof typeof en, string>> = {
   "api.chat.sessionNotFound": "Unterhaltung nicht gefunden",
   "api.chat.failed": "Bei mir ist etwas schiefgelaufen — versuch es noch mal.",
   "api.chat.done": "Erledigt ✓",
+  "api.chat.interrupted": "Ich wurde unterbrochen, bevor ich diese Antwort beenden konnte. Die oben angezeigten Änderungen sind bereits gespeichert — sag Bescheid, wenn ich weitermachen soll.",
+  "api.chat.interruptedNoChanges": "Ich wurde unterbrochen, bevor ich diese Antwort beenden konnte — geändert wurde noch nichts. Frag mich bitte noch einmal.",
 
   "api.briefing.tooManyRefreshes": "Zu oft aktualisiert — das Briefing ist frisch genug.",
   "api.weeklyReview.tooManyForced": "Zu viele erzwungene Wochenrückblicke.",
@@ -289,6 +295,8 @@ export const de: Partial<Record<keyof typeof en, string>> = {
   "notify.field.goal_time": "Zielzeit",
   "notify.field.timezone": "Zeitzone",
   "notify.field.primary_sport": "Hauptsportart",
+  "notify.field.hr_max_bpm": "Maximalpuls",
+  "notify.healthResolved": "Als erledigt markiert: {detail}",
   "notify.field.equipment": "Ausrüstung ({count})",
   "notify.goalSet": "Wochenziel: {label} {target}× diese Woche",
   "notify.goalSetDone": "Wochenziel: {label} {target}× diese Woche ({done} schon geschafft)",
@@ -361,6 +369,8 @@ export const es: Partial<Record<keyof typeof en, string>> = {
   "api.chat.sessionNotFound": "Conversación no encontrada",
   "api.chat.failed": "Algo salió mal de mi lado — inténtalo otra vez.",
   "api.chat.done": "Hecho ✓",
+  "api.chat.interrupted": "Me interrumpieron antes de terminar esta respuesta. Los cambios que ves arriba ya están guardados — dime si quieres que continúe.",
+  "api.chat.interruptedNoChanges": "Me interrumpieron antes de terminar esta respuesta y todavía no se ha cambiado nada — pregúntame otra vez, por favor.",
 
   "api.briefing.tooManyRefreshes": "Demasiadas actualizaciones — el briefing ya está bastante fresco.",
   "api.weeklyReview.tooManyForced": "Demasiadas revisiones forzadas.",
@@ -442,6 +452,8 @@ export const es: Partial<Record<keyof typeof en, string>> = {
   "notify.field.goal_time": "tiempo objetivo",
   "notify.field.timezone": "zona horaria",
   "notify.field.primary_sport": "deporte principal",
+  "notify.field.hr_max_bpm": "frecuencia cardíaca máxima",
+  "notify.healthResolved": "Marcado como resuelto: {detail}",
   "notify.field.equipment": "equipamiento ({count})",
   "notify.goalSet": "Objetivo semanal: {label} {target}× esta semana",
   "notify.goalSetDone": "Objetivo semanal: {label} {target}× esta semana ({done} ya hechos)",

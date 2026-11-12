@@ -7,6 +7,17 @@ import { todayInTimezone, parseWall, addDaysWall, wallDateString } from "@/lib/s
 import { syncWorkoutsInBackground } from "@/lib/intervals-icu";
 import { COACH_MODEL } from "@/lib/models";
 import { resolveLang, LANGUAGE_FULL } from "@/lib/i18n";
+import { sanitizeGeneratedWeek, WORKOUT_TYPES, ACTIVITY_KINDS } from "@/lib/plan-changes";
+
+/** A promotion lease older than this is considered abandoned and may be re-claimed. */
+const LEASE_STALE_MS = 10 * 60 * 1000;
+/**
+ * After a FAILED generation the week is not retried for this long. The lease
+ * used to be released at once, so with the model down (or returning junk for
+ * one week) every page load that triggers promotion paid for a full
+ * generation call again.
+ */
+const FAILURE_BACKOFF_MS = 30 * 60 * 1000;
 
 const anthropic = new Anthropic();
 
@@ -23,7 +34,7 @@ function mondayOf(dateStr: string): Date {
  *
  * Logic:
  * 1. Find outline weeks whose start_date is within the next 7 days
- * 2. Promote them to 'detailed': generate full workout specs via Opus
+ * 2. Promote them to 'detailed': generate full workout specs via the coach model
  * 3. Find the next 'target' week and promote it to 'outline'
  * 4. Update actual_km on past weeks
  */
@@ -87,13 +98,12 @@ LANGUAGE: write every title and description in ${LANGUAGE_FULL[lang]}. Keep work
   let promoted = 0;
 
   for (const week of outlineWeeks) {
-    // Atomic claim: flip outline→detailed BEFORE the slow Opus call so a
-    // concurrent request (second tab/device) skips instead of promoting the
-    // same week twice. Reverted on failure.
-    // A lease, not a level flip: flipping outline→detailed before the Opus
-    // call meant a crash mid-generation left the week "detailed" with
-    // placeholder rows forever. A stale lease (>10 min) is reclaimable.
-    const staleBefore = new Date(Date.now() - 10 * 60 * 1000);
+    // Atomic claim BEFORE the slow model call so a concurrent request
+    // (second tab/device) skips instead of promoting the same week twice.
+    // A lease, not a level flip: flipping outline→detailed before the
+    // generation call meant a crash mid-generation left the week "detailed"
+    // with placeholder rows forever. A stale lease (>10 min) is reclaimable.
+    const staleBefore = new Date(Date.now() - LEASE_STALE_MS);
     const claim = await prisma.planWeek.updateMany({
       where: {
         id: week.id,
@@ -108,12 +118,12 @@ LANGUAGE: write every title and description in ${LANGUAGE_FULL[lang]}. Keep work
     const sessionTypes = (week.sessionTypes as string[]) || [];
     const phaseName = week.phase?.name || "Training";
 
-    // Use Opus to generate detailed workouts for this week
+    // Generate detailed workouts for this week with the coach model
     try {
       const response = await anthropic.messages
         .stream({
           model: COACH_MODEL,
-          // Opus 5 thinks by default; a week of workout JSON plus thinking
+          // The model thinks by default; a week of workout JSON plus thinking
           // needs headroom (streaming, so the ceiling is free).
           max_tokens: 16000,
           system: `${coachIntro} Generate detailed workouts for one week of a training plan. Return ONLY a JSON array of workout objects. No other text.${sportRules}${languageLine}
@@ -127,7 +137,7 @@ ${week.notes ? `Notes: ${week.notes}` : ""}
 
 ${context}
 
-Each workout object must have: date (ISO), title, workout_type (easy/long/tempo/interval/race_pace/recovery/rest/cross_training/strength/yoga/race/climbing), activity_type (run/cycle/swim/hike/strength/yoga/climb/other), ${sport ? "target_duration_min (number)" : 'target_distance_km (number) for runs, target_pace (string like "5:00-5:15/km")'}, description (string with warm-up, main set, cool-down details). For interval/tempo/race_pace workouts ALSO include steps: an array of structured steps for the watch — [{kind:"warmup",duration_min,pace},{kind:"repeat",times,steps:[{kind:"work",distance_km,pace},{kind:"recovery",duration_min,pace}]},{kind:"cooldown",duration_min,pace}] with pace like "4:25-4:35/km". Omit steps for easy/long/recovery runs.
+Each workout object must have: date (ISO), title, workout_type (${WORKOUT_TYPES.join("/")}), activity_type (${ACTIVITY_KINDS.join("/")}), ${sport ? "target_duration_min (number)" : 'target_distance_km (number) for runs, target_pace (string like "5:00-5:15/km")'}, description (string with warm-up, main set, cool-down details). For interval/tempo/race_pace workouts ALSO include steps: an array of structured steps for the watch — [{kind:"warmup",duration_min,pace},{kind:"repeat",times,steps:[{kind:"work",distance_km,pace},{kind:"recovery",duration_min,pace}]},{kind:"cooldown",duration_min,pace}] with pace like "4:25-4:35/km". Omit steps for easy/long/recovery runs.
 
 Generate one workout per day (Mon-Sun). Include rest days. Unless the week is a race or taper week, include 1-2 short S&C sessions (workout_type "strength", activity_type "strength", target_duration_min 15-25, title like "S&C: Core & Hips", short description like "core + hip stability circuit") on easy or rest days, never the day before a hard session — these get a guided timer session in the app automatically. A session code "Y" is a yoga/mobility flow: workout_type "yoga", activity_type "yoga", target_duration_min 10-25, title like "Yoga: post-run hips", a one-line description ("hips + hamstrings wind-down") — it gets a guided held-pose flow in the app automatically too, so never list poses.`,
           messages: [{ role: "user", content: "Generate the detailed workouts for this week as a JSON array." }],
@@ -142,19 +152,22 @@ Generate one workout per day (Mon-Sun). Include rest days. Unless the week is a 
       const jsonMatch = text.match(/\[[\s\S]*\]/);
       if (!jsonMatch) throw new Error("No JSON array in generation response");
 
-      const generatedWorkouts = JSON.parse(jsonMatch[0]) as Array<{
-        date: string;
-        title: string;
-        workout_type: string;
-        activity_type?: string;
-        target_distance_km?: number;
-        target_pace?: string;
-        target_duration_min?: number;
-        description?: string;
-        steps?: unknown;
-      }>;
+      // Validated before anything is written: every row must fall inside
+      // THIS week and carry real enum values. One workout dated into the
+      // neighbouring week, or typed "intervals", used to either land in the
+      // wrong week's view or throw inside the transaction and fail the whole
+      // promotion — again on every later trigger. Bad rows are repaired
+      // where the intent is obvious and dropped otherwise.
+      const cleaned = sanitizeGeneratedWeek(JSON.parse(jsonMatch[0]), weekStart);
+      if (cleaned.dropped.length > 0 || cleaned.repaired.length > 0) {
+        console.warn(
+          `[promote-weeks] week ${week.weekNumber}: dropped ${cleaned.dropped.length} row(s) [${cleaned.dropped.join("; ")}], ` +
+            `repaired ${cleaned.repaired.length} [${cleaned.repaired.join("; ")}]`
+        );
+      }
+      const generatedWorkouts = cleaned.workouts;
 
-      if (generatedWorkouts.length === 0) throw new Error("Generation returned zero workouts");
+      if (generatedWorkouts.length === 0) throw new Error("Generation returned no usable workouts for this week");
 
       // Merge, never replace. Sessions that already happened, were skipped,
       // were adjusted by hand, or whose day has passed are kept exactly as
@@ -170,15 +183,12 @@ Generate one workout per day (Mon-Sun). Include rest days. Unless the week is a 
         select: { date: true },
       });
       const keptDays = new Set(kept.map((k) => wallDateString(k.date)));
-      const fresh = generatedWorkouts.filter((w) => {
-        const d = new Date(w.date);
-        return !Number.isNaN(d.getTime()) && !keptDays.has(w.date.slice(0, 10));
-      });
+      const fresh = generatedWorkouts.filter((w) => !keptDays.has(w.date));
 
       // Carry ids through. Guided timer sessions, adjustment logs and the
       // watch calendar are all keyed by planned_workout id; delete-and-recreate
       // orphaned every one of them and regenerated each strength session (a
-      // second Opus call per week). Rows on the same day are updated in place;
+      // second model call per week). Rows on the same day are updated in place;
       // only genuinely new sessions are created and genuinely gone ones deleted.
       const reusable = await prisma.plannedWorkout.findMany({
         where: { planId: plan.id, weekNumber: week.weekNumber, status: "planned", date: { gte: todayWall } },
@@ -193,19 +203,19 @@ Generate one workout per day (Mon-Sun). Include rest days. Unless the week is a 
       const reusedIds = new Set<string>();
       const writes = fresh.map((w) => {
         const fields = {
-          date: new Date(w.date),
+          date: parseWall(w.date),
           title: w.title,
-          workoutType: (w.workout_type || "easy") as "easy" | "long" | "tempo" | "interval" | "race_pace" | "recovery" | "rest" | "cross_training" | "strength" | "yoga" | "race" | "climbing",
-          activityType: (w.activity_type || "run") as "run" | "cycle" | "swim" | "hike" | "strength" | "yoga" | "rest" | "other" | "climb",
+          workoutType: w.workoutType,
+          activityType: w.activityType,
           detailLevel: "detailed" as const,
-          targetDistanceKm: w.target_distance_km ?? null,
-          targetPace: w.target_pace || null,
-          targetDurationMin: w.target_duration_min ?? null,
-          description: w.description || null,
+          targetDistanceKm: w.targetDistanceKm,
+          targetPace: w.targetPace,
+          targetDurationMin: w.targetDurationMin,
+          description: w.description,
           steps: w.steps === undefined ? Prisma.DbNull : (w.steps as Prisma.InputJsonValue),
           status: "planned" as const,
         };
-        const id = pool.get(w.date.slice(0, 10))?.shift();
+        const id = pool.get(w.date)?.shift();
         if (id) {
           reusedIds.add(id);
           return prisma.plannedWorkout.update({ where: { id }, data: fields });
@@ -228,10 +238,15 @@ Generate one workout per day (Mon-Sun). Include rest days. Unless the week is a 
       promoted++;
     } catch (err) {
       console.error(`Failed to promote week ${week.weekNumber}:`, err);
-      // Release the lease; the week is still "outline" with its workouts
-      // intact and will be retried on the next trigger.
+      // The week is still "outline" with its workouts intact. Instead of
+      // releasing the lease (which had every later trigger pay for the same
+      // failing call), push it forward so the claim above treats it as held
+      // until FAILURE_BACKOFF_MS from now — then it is retried once.
       await prisma.planWeek
-        .update({ where: { id: week.id }, data: { promotionClaimedAt: null } })
+        .update({
+          where: { id: week.id },
+          data: { promotionClaimedAt: new Date(Date.now() + FAILURE_BACKOFF_MS - LEASE_STALE_MS) },
+        })
         .catch(() => {});
     }
   }
@@ -250,12 +265,6 @@ Generate one workout per day (Mon-Sun). Include rest days. Unless the week is a 
     });
 
     for (const tw of targetWeeks) {
-      // Promote to outline with basic workouts
-      await prisma.planWeek.update({
-        where: { id: tw.id },
-        data: { detailLevel: "outline" },
-      });
-
       // Create outline workouts (type + approximate distance only)
       const sessionTypes = (tw.sessionTypes as string[]) || [];
       const twStart = new Date(tw.startDate);
@@ -284,8 +293,7 @@ Generate one workout per day (Mon-Sun). Include rest days. Unless the week is a 
       const runDays = codes.filter((c) => CODES[c]?.km).length;
       const kmPerRun = tw.targetKm && runDays > 0 ? Number(tw.targetKm) / runDays : 0;
 
-      await prisma.plannedWorkout.createMany({
-        data: codes.map((code, d) => {
+      const outlineRows = codes.map((code, d) => {
           const c = CODES[code] || CODES.E;
           return {
             planId: plan.id,
@@ -299,7 +307,22 @@ Generate one workout per day (Mon-Sun). Include rest days. Unless the week is a 
             targetDistanceKm: c.km && kmPerRun > 0 ? Math.round(kmPerRun * 10) / 10 : null,
             status: "planned" as const,
           };
-        }),
+      });
+
+      // Claim and fill in ONE transaction. The level used to be flipped
+      // with a plain update and the rows created afterwards: two concurrent
+      // triggers (second tab, cron + visit) both read the week as "target",
+      // both flipped it and both inserted seven workouts — a doubled week.
+      // The conditional updateMany is the claim, exactly like the promotion
+      // lease above: only the request that actually changes target→outline
+      // creates rows, and a crash rolls the flip back with them.
+      await prisma.$transaction(async (tx) => {
+        const claimed = await tx.planWeek.updateMany({
+          where: { id: tw.id, detailLevel: "target" },
+          data: { detailLevel: "outline" },
+        });
+        if (claimed.count === 0) return; // another request refilled this week
+        await tx.plannedWorkout.createMany({ data: outlineRows });
       });
     }
   }

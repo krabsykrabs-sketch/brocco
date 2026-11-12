@@ -2,14 +2,16 @@ import { NextRequest } from "next/server";
 import Anthropic from "@anthropic-ai/sdk";
 import { getSession } from "@/lib/session";
 import { prisma } from "@/lib/db";
-import { buildCoachContext, buildSystemPrompt } from "@/lib/coach-context";
+import { buildCoachContext, buildKitchenContext, buildSystemPrompt } from "@/lib/coach-context";
 import { consolidateCoachingNotesIfLarge } from "@/lib/coaching-notes";
-import { toolsForFeatures, handleToolCall } from "@/lib/tools";
+import { toolsForFeatures, toolsForKitchen, handleToolCall } from "@/lib/tools";
 import { resolveFeatures } from "@/lib/features";
 import { ensureFreshStravaData } from "@/lib/strava-fresh";
 import { COACH_MODEL } from "@/lib/models";
 import { rateLimit } from "@/lib/rate-limit";
 import { userTranslator } from "@/lib/i18n-server";
+import { foldIntoRunningSummary, withDeadline } from "@/lib/conversation-memory";
+import { planWindow, needsFold, messageText, withSummaryHead, type ReplayMessage } from "@/lib/chat-window";
 
 const anthropic = new Anthropic();
 
@@ -53,7 +55,7 @@ export async function POST(request: NextRequest) {
 
   const t = await userTranslator(session.userId);
 
-  // The costliest endpoint in the app (streaming Opus + tool loop) had no
+  // The costliest endpoint in the app (streaming coach model + tool loop) had no
   // limit at all. 60/hour is far above real conversational use.
   if (!rateLimit(`chat:${session.userId}`, 60, 60 * 60 * 1000)) {
     return new Response(JSON.stringify({ error: t("api.chat.tooMany") }), {
@@ -74,7 +76,7 @@ export async function POST(request: NextRequest) {
   // Verify session ownership
   const chatSession = await prisma.chatSession.findFirst({
     where: { id: sessionId, userId: session.userId },
-    select: { id: true, title: true, type: true, userId: true },
+    select: { id: true, title: true, type: true, userId: true, runningSummary: true, summarizedThroughMessageId: true },
   });
 
   if (!chatSession) {
@@ -96,7 +98,14 @@ export async function POST(request: NextRequest) {
   });
   const userName = user?.name || "Athlete";
 
-  const context = await buildCoachContext(session.userId, { currentSessionId: sessionId });
+  // The kitchen chat answers "what can I cook?" — it gets a short context
+  // (profile basics, the training days around today, health notes) and its
+  // own short instructions, not the ~28k-token coach package. Same request
+  // shape either way: static block, context block, history, clock.
+  const isKitchen = chatSession.type === "kitchen";
+  const context = isKitchen
+    ? await buildKitchenContext(session.userId)
+    : await buildCoachContext(session.userId, { currentSessionId: sessionId });
   // Oversized coaching notes get condensed in the background; this request
   // still sends the current ones, the next gets the compact version.
   void consolidateCoachingNotesIfLarge(session.userId);
@@ -104,7 +113,7 @@ export async function POST(request: NextRequest) {
     session.userId,
     userName,
     context,
-    chatSession.type === "kitchen" ? "kitchen" : "chat"
+    isKitchen ? "kitchen" : "chat"
   );
   // Prompt caching, ordered by how often each part changes: tools + static
   // instructions, then the athlete context (~28k tokens), then the history.
@@ -127,7 +136,8 @@ export async function POST(request: NextRequest) {
     where: { userId: session.userId },
     select: { features: true },
   });
-  const tools = toolsForFeatures(resolveFeatures(profileFlags?.features));
+  const features = resolveFeatures(profileFlags?.features);
+  const tools = isKitchen ? toolsForKitchen(features) : toolsForFeatures(features);
 
   // Store user message
   await prisma.chatMessage.create({
@@ -141,45 +151,76 @@ export async function POST(request: NextRequest) {
   });
 
   // Load conversation history — the LAST ~40 messages for this session
-  // (desc + reverse, so the newest are never cut off). The window grows to
-  // the next multiple of ten before it slides: a window that dropped exactly
-  // one message per turn changed messages[0] every turn past 40, which
-  // invalidated the whole cached prefix — ~7× the input cost, silently.
-  const total = await prisma.chatMessage.count({ where: { sessionId } });
-  const windowSize = total <= 40 ? 40 : 40 + (total % 10);
-  const historyDesc = await prisma.chatMessage.findMany({
-    where: { sessionId },
-    orderBy: { createdAt: "desc" },
-    take: windowSize,
-    select: { role: true, content: true },
+  // (so the newest are never cut off). The window grows to the next multiple
+  // of ten before it slides: a window that dropped exactly one message per
+  // turn changed messages[0] every turn past 40, which invalidated the whole
+  // cached prefix — ~7× the input cost, silently. (replayWindowSize)
+  //
+  // What slides out is not forgotten: each block that leaves the window is
+  // folded into the session's running summary, which rides at the head of
+  // the replayed history. See lib/chat-window.ts for the bookkeeping.
+  const allIds = (
+    await prisma.chatMessage.findMany({
+      where: { sessionId },
+      orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+      select: { id: true },
+    })
+  ).map((m) => m.id);
+
+  let runningSummary = chatSession.runningSummary;
+  let plan = planWindow(allIds, chatSession.summarizedThroughMessageId);
+  const neededIds = allIds.slice(Math.min(plan.foldFrom, plan.fallbackStart));
+  const loaded = await prisma.chatMessage.findMany({
+    where: { id: { in: neededIds } },
+    select: { id: true, role: true, content: true },
   });
-  const history = historyDesc.reverse();
+  const byId = new Map(loaded.map((m) => [m.id, m]));
+  const rowsFor = (ids: string[]) =>
+    ids.flatMap((id) => {
+      const m = byId.get(id);
+      return m ? [{ id: m.id, role: m.role as string, text: messageText(m.content) }] : [];
+    });
+
+  if (needsFold(plan)) {
+    // Awaited, with a deadline: the reply needs the notes on the block that
+    // just left the window. This happens once every ten messages. If the
+    // summariser is slow or down, the fold keeps running in the background
+    // (or is retried later) and this request replays the block verbatim —
+    // a summarisation problem never blocks or fails a reply.
+    const folded = await withDeadline(
+      foldIntoRunningSummary(sessionId, {
+        previousMarkerId: chatSession.summarizedThroughMessageId,
+        previousSummary: chatSession.runningSummary,
+        rows: rowsFor(allIds.slice(plan.foldFrom, plan.foldTo)),
+      }),
+      15_000
+    );
+    if (folded) {
+      runningSummary = folded.summary;
+      plan = planWindow(allIds, folded.markerId);
+    }
+  }
+  // Still unfolded (failed, timed out, or another request is mid-fold):
+  // start the replay at the unfolded block instead of at the window.
+  const replayStart = needsFold(plan) ? plan.fallbackStart : plan.windowStart;
+  const history = rowsFor(allIds.slice(replayStart));
 
   // Build messages array for Anthropic. The last entry is always the user
   // message stored above; it gets the conversation cache marker, and the
   // clock trails it as a system message.
-  const messages: Anthropic.MessageParam[] = history
+  const replayed: ReplayMessage[] = history
     .filter((m) => m.role === "user" || m.role === "assistant")
-    .map((m) => {
-      // content is stored as JSON — could be an array of blocks, a string, or null
-      const raw = m.content;
-      let text = "";
-      if (typeof raw === "string") {
-        text = raw;
-      } else if (Array.isArray(raw)) {
-        text = (raw as Array<Record<string, unknown>>)
-          .filter((b) => b && b.type === "text" && typeof b.text === "string")
-          .map((b) => b.text as string)
-          .join("");
-      }
-      return {
-        role: m.role as "user" | "assistant",
-        content: text || "",
-      };
-    })
+    // content is stored as JSON — could be an array of blocks, a string, or
+    // null; messageText flattens all three.
+    .map((m) => ({ role: m.role as "user" | "assistant", content: m.text || "" }))
     // An empty assistant row (a crashed earlier turn) used to be replayed as
     // content:"" and the API rejected every later request in the session.
-    .filter((m) => typeof m.content !== "string" || m.content.trim().length > 0);
+    .filter((m) => m.content.trim().length > 0);
+
+  // The running summary goes with the history — after both system cache
+  // breakpoints, never in the static or context block. It changes only when
+  // the window slides, which is when messages[0] changes anyway.
+  const messages: Anthropic.MessageParam[] = withSummaryHead(replayed, runningSummary);
 
   // Cache marker on the end of the SHARED prefix (the just-sent user
   // message) — not after the volatile tail, which would pay the write
@@ -217,6 +258,12 @@ export async function POST(request: NextRequest) {
         }
       }, 15000);
 
+      // Declared outside the try so a failure can still see what the turn
+      // had done by then: which placeholder row is ours, and which tools
+      // had already run.
+      let placeholderId: string | null = null;
+      const progress: TurnProgress = { fullText: "", toolLog: [], toolsExecuted: 0, appliedMutation: false };
+
       try {
         // Create placeholder assistant message before tool loop
         // so tools like generate_plan/modify_plan can link to it
@@ -228,6 +275,7 @@ export async function POST(request: NextRequest) {
             displayText: "",
           },
         });
+        placeholderId = assistantMsg.id;
 
         const result = await runWithTools(
           systemBlocks,
@@ -238,7 +286,8 @@ export async function POST(request: NextRequest) {
           controller,
           encoder,
           COACH_MODEL,
-          tools
+          tools,
+          progress
         );
 
         // Update assistant message with final text. A tool-only turn used to
@@ -279,8 +328,44 @@ export async function POST(request: NextRequest) {
         try { controller.close(); } catch { /* client already gone */ }
       } catch (err) {
         console.error("Chat stream error:", err);
+
+        // The model or the API failed AFTER tools had run. Those changes are
+        // in the database; deleting the placeholder erased the only record
+        // of them, so the next turn's coach had no idea the plan had already
+        // been changed (and did it again, or denied it). Keep the row: what
+        // was said so far, a plain "I was interrupted" line for the athlete,
+        // and the tool-activity record for the coach.
+        if (placeholderId && progress.toolsExecuted > 0) {
+          // "The changes above were made" only when something WAS written;
+          // a turn whose tools only read, or all failed, says so instead.
+          const interruptedLine = t(progress.appliedMutation ? "api.chat.interrupted" : "api.chat.interruptedNoChanges");
+          const partial = [progress.fullText.trim(), interruptedLine].filter(Boolean).join("\n\n");
+          const grounded = groundStatusMarker(partial, progress.appliedMutation);
+          const saved = await prisma.chatMessage
+            .update({
+              where: { id: placeholderId },
+              data: { content: buildAssistantContent(grounded, progress.toolLog), displayText: grounded },
+            })
+            .then(() => true)
+            .catch((e) => {
+              console.error("[chat] could not persist the interrupted turn:", e);
+              return false;
+            });
+          if (saved) {
+            await prisma.chatSession.update({ where: { id: sessionId }, data: { updatedAt: new Date() } }).catch(() => {});
+            safeEnqueue(controller, encoder, { done: true, finalText: grounded });
+            try { controller.close(); } catch { /* client already gone */ }
+            return;
+          }
+        }
+
         // Never leave the empty placeholder behind — it bricked the session.
-        await prisma.chatMessage.deleteMany({ where: { sessionId, role: "assistant", displayText: "" } }).catch(() => {});
+        // By id: the old "every empty assistant row in the session" delete
+        // also removed the placeholder of a second request still streaming
+        // (two devices, or a retry racing the original).
+        if (placeholderId) {
+          await prisma.chatMessage.deleteMany({ where: { id: placeholderId } }).catch(() => {});
+        }
         // Internal messages (Prisma dumps, stack fragments) stay in the log.
         const errorMsg = t("api.chat.failed");
         try {
@@ -304,6 +389,19 @@ export async function POST(request: NextRequest) {
       Connection: "keep-alive",
     },
   });
+}
+
+/**
+ * What a turn has done so far. Owned by the caller and filled in by
+ * runWithTools as it goes, so that when the loop throws half-way the catch
+ * block still knows which tools ran and what had already been said.
+ */
+interface TurnProgress {
+  fullText: string;
+  toolLog: string[];
+  /** Tool calls that were actually handed to a handler (succeeded or failed) — not refused or truncated ones. */
+  toolsExecuted: number;
+  appliedMutation: boolean;
 }
 
 interface ToolUseResult {
@@ -366,20 +464,33 @@ async function runWithTools(
   encoder: TextEncoder,
   model: string,
   tools: Anthropic.Tool[],
+  progress: TurnProgress,
   maxIterations = 5
 ): Promise<ToolUseResult> {
-  let fullText = "";
-  const toolLog: string[] = [];
-  let appliedMutation = false;
+  const toolLog = progress.toolLog;
   let currentMessages = [...messages];
 
   // High max_tokens needed because generate_plan can output 70+ workouts
-  // as JSON in a single tool call (~12k+ tokens), and on Opus 5 thinking is
+  // as JSON in a single tool call (~12k+ tokens), and adaptive thinking is
   // on by default and counts against the same cap. Streaming, so a high
   // ceiling costs nothing unless generated.
   const maxTokens = 64000;
 
-  for (let i = 0; i < maxIterations; i++) {
+  // `maxIterations` rounds may run tools. Two more may follow, in which no
+  // tool is executed: the loop used to end right after the last round's
+  // tools ran, so the model never saw their results and the athlete got a
+  // reply that stopped mid-thought (or the "Done ✓" fallback). Now the model
+  // always gets to read the last results and write a closing message.
+  //   round maxIterations     — sees the final results. If it asks for more
+  //                             tools anyway, each call is answered with an
+  //                             is_error result saying the budget is spent.
+  //   round maxIterations + 1 — its chance to wrap up in text after that
+  //                             refusal. Tool calls here are dropped.
+  // The request is identical in every round (same tools, same parameters) —
+  // only the tool_result content differs — so the prompt cache keeps hitting.
+  const lastRound = maxIterations + 1;
+
+  for (let i = 0; i <= lastRound; i++) {
     const stream = anthropic.messages.stream({
       model,
       max_tokens: maxTokens,
@@ -388,8 +499,16 @@ async function runWithTools(
       tools,
     });
 
-    // Stream text chunks to client as they arrive
+    // Stream text chunks to client as they arrive. Text from separate rounds
+    // is separated by a blank line — "…let me check.Your long run is…" was
+    // what running them together looked like — and the client gets the same
+    // separator the stored text does, so both show the same thing.
+    let separatorSent = false;
     stream.on("text", (text) => {
+      if (!separatorSent) {
+        separatorSent = true;
+        if (progress.fullText.trim()) safeEnqueue(controller, encoder, { text: "\n\n" });
+      }
       safeEnqueue(controller, encoder, { text });
     });
 
@@ -425,14 +544,16 @@ async function runWithTools(
       }
     }
 
-    fullText += textInThisTurn;
+    if (textInThisTurn) {
+      progress.fullText += (progress.fullText.trim() ? "\n\n" : "") + textInThisTurn;
+    }
 
-    // Opus 5's safety classifiers can decline a request (HTTP 200,
+    // The safety classifiers can decline a request (HTTP 200,
     // stop_reason "refusal") — vanishingly unlikely for coaching talk, but
     // without this the user would see a silently empty bubble.
     if (response.stop_reason === "refusal") {
       console.warn(`[chat] refusal (session=${sessionId})`);
-      if (!fullText.trim()) fullText = "I can't help with that one — let's get back to training. 🥦";
+      if (!progress.fullText.trim()) progress.fullText = "I can't help with that one — let's get back to training. 🥦";
       break;
     }
 
@@ -440,13 +561,40 @@ async function runWithTools(
     // arguments; executing it once archived a real plan behind a partial one.
     if (response.stop_reason === "max_tokens" && toolUseBlocks.length > 0) {
       toolLog.push("(response truncated — tool calls NOT executed)");
-      if (!fullText.trim()) fullText = "That got cut off before I could finish — ask again, maybe in a smaller step?";
+      if (!progress.fullText.trim()) progress.fullText = "That got cut off before I could finish — ask again, maybe in a smaller step?";
       break;
     }
 
     // If no tool use, we're done
     if (toolUseBlocks.length === 0) {
       break;
+    }
+
+    // Step budget spent: nothing below this point may execute a tool.
+    if (i >= maxIterations) {
+      for (const toolUse of toolUseBlocks) {
+        toolLog.push(`${toolUse.name} → FAILED: NOT executed — step budget for this turn exhausted`);
+      }
+      console.warn(`[chat] step budget exhausted, ${toolUseBlocks.length} tool call(s) refused (session=${sessionId}, round=${i})`);
+      if (i === lastRound) break; // already told once; stop here
+      currentMessages = [
+        ...currentMessages,
+        { role: "assistant", content: response.content },
+        {
+          role: "user",
+          content: toolUseBlocks.map((toolUse) => ({
+            type: "tool_result" as const,
+            tool_use_id: toolUse.id,
+            is_error: true,
+            content: JSON.stringify({
+              error:
+                "NOT EXECUTED. The step budget for this turn is exhausted — no further tool calls will run in this turn. " +
+                "Reply now in plain text: say what has been done so far (from the earlier tool results) and what is still open, and offer to continue in the next message.",
+            }),
+          })),
+        },
+      ];
+      continue;
     }
 
     // Execute tools and build tool results
@@ -474,6 +622,7 @@ async function runWithTools(
         console.error(`[chat] tool ${toolUse.name} threw (session=${sessionId}):`, err);
         result = { success: false, error: "The tool crashed on that input — check the values and try once more." };
       }
+      progress.toolsExecuted++;
 
       toolLog.push(
         result.success
@@ -488,7 +637,7 @@ async function runWithTools(
       }
 
       if (result.notification) {
-        appliedMutation = true;
+        progress.appliedMutation = true;
         safeEnqueue(controller, encoder, { tool: result.notification });
       }
 
@@ -517,7 +666,7 @@ async function runWithTools(
     // the tool results and replies) without discarding tool calls.
   }
 
-  return { fullText, toolLog, appliedMutation };
+  return { fullText: progress.fullText, toolLog, appliedMutation: progress.appliedMutation };
 }
 
 async function generateTitle(sessionId: string, userMessage: string, assistantResponse: string) {

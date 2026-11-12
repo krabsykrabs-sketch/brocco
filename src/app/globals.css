@@ -21,24 +21,44 @@
 
   /* ink + text */
   --color-ink: #26301a;
-  --color-moss: #7d8468;   /* muted text */
-  --color-sage: #99a17e;   /* faint text, labels */
+  /* Text tones are tuned for WCAG AA on every ground they sit on (cream,
+     paper, card, ghost): >= 4.5:1 at body size. Darken, never lighten. */
+  --color-moss: #535a43;   /* muted text */
+  --color-sage: #666d4f;   /* faint text, labels */
 
   /* mascot greens */
   --color-brocco: #9ccb2e; /* chartreuse accent */
   --color-sprout: #d9ef9e; /* done/success fill */
-  --color-leaf: #4a7013;   /* accent-dark, readable on light fills */
+  --color-leaf: #35520a;   /* accent-dark, readable on light fills AND on brocco */
+  --color-brocco-soft: #eef6d4; /* pale chartreuse wash (briefing card) */
 
   /* sticker shadow + ghost states */
   --color-shade: #d8d2bc;
   --color-ghost: #f4efdd;
-  --color-ghost-ink: #b3ac8f;
+  --color-ghost-ink: #736d53; /* placeholder / empty-slot text, AA on card + ghost */
 
   /* semantic */
-  --color-clay: #b25b33;      /* missed/danger text */
+  --color-clay: #9a4a26;      /* missed/danger text */
   --color-clay-soft: #fbe3d6; /* missed/danger fill */
   --color-sun: #f0b13e;       /* warm highlight */
+  --color-sun-soft: #faeed8;  /* warm note/warning fill */
+  --color-peach: #f7d9b0;     /* one step warmer than sun-soft (RPE scale) */
   --color-sky: #6db3e8;       /* info */
+  --color-sky-soft: #e3eefa;  /* info fill */
+
+  /* data colours — fills only, never text. Heart-rate zones 1-5 run
+     lichen → brocco → amber → ember → hot; charts reuse the same five. */
+  --color-lichen: #99a17e;
+  --color-amber: #e0b23c;
+  --color-ember: #e8813c;
+  --color-hot: #d9534c;
+  --color-azure: #4a90d6;
+  --color-plum: #a86fd1;
+  --color-rust: #b25b33;      /* missed marker (fill twin of the old clay) */
+
+  /* third-party brand */
+  --color-strava: #fc4c02;
+  --color-strava-press: #e04400;
 
   --color-green-accent: #9ccb2e; /* legacy alias */
 
@@ -124,6 +144,22 @@ body {
   font-size: 0.875rem;
   color: var(--color-ink);
 }
+/*
+ * iOS Safari zooms the page whenever a focused control's text is under 16px,
+ * and never zooms back. On touch devices every text control is therefore
+ * 16px; the tighter line-height keeps a field the same height as before.
+ * Unlayered on purpose: it must win over Tailwind's text-sm/text-xs utilities
+ * (which live in @layer utilities) on inputs that don't use .field.
+ */
+@media (pointer: coarse) {
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+  textarea,
+  select,
+  .field {
+    font-size: 1rem;
+    line-height: 1.25;
+  }
+}
 .field::placeholder {
   color: var(--color-ghost-ink);
 }
@@ -168,7 +204,54 @@ body {
 .boot-splash-run {
   animation: bootRun 0.7s ease-in-out infinite;
 }
+/* Hard cap: even if hydration is slow, the splash is gone by ~0.6s — the
+   server-rendered page underneath is already readable. */
+@keyframes bootCap {
+  to { opacity: 0; visibility: hidden; }
+}
+.boot-splash {
+  animation: bootCap 0.2s ease-out 0.45s forwards;
+}
 
+/* Sheets slide up from the bottom edge */
+@keyframes sheetUp {
+  from { transform: translateY(16px); opacity: 0; }
+  to { transform: translateY(0); opacity: 1; }
+}
+
+/*
+ * Invisible 44px hit area around a small control: the glyph keeps its visual
+ * size, the finger gets a target it can actually hit mid-run. The element
+ * needs no layout change — the ::after overflows it.
+ */
+@layer components {
+  /* in a layer so an `absolute`/`fixed` utility on the same element still wins */
+  .tap-target {
+    position: relative;
+  }
+}
+.tap-target::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: max(100%, 44px);
+  height: max(100%, 44px);
+  transform: translate(-50%, -50%);
+}
+
+/*
+ * Reduced motion: nothing in this app moves for a reason the user needs —
+ * every animation and transition is decoration, so all of it goes.
+ */
 @media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
   .boot-splash-run { animation: none; }
 }

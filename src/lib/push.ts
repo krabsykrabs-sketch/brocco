@@ -53,7 +53,9 @@ export async function sendPushToUser(
       await webpush.sendNotification(
         { endpoint: sub.endpoint, keys: { p256dh: sub.p256dh, auth: sub.auth } },
         JSON.stringify(payload),
-        { TTL: 60 * 60 }
+        // timeout (ms): one unresponsive push service must not stall the
+        // reminder tick for every other device and user behind it.
+        { TTL: 60 * 60, timeout: 10_000 }
       );
       sent++;
     } catch (err: unknown) {

@@ -1,4 +1,5 @@
-FROM node:20-alpine AS base
+# Node 22 LTS (Next 16 needs >= 20.9; 20 leaves maintenance in 2026).
+FROM node:22-alpine AS base
 
 # Install dependencies
 FROM base AS deps

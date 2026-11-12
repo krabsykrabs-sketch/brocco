@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getSession } from "@/lib/session";
 import { prisma } from "@/lib/db";
 import { parseWall, wallString } from "@/lib/schedule";
+import { parseEventInput } from "@/lib/validation";
 import type { EventCategory, RecurrenceFreq } from "@prisma/client";
 
 const CATEGORIES = ["work", "family", "training", "social", "health", "birthday", "other"];
@@ -42,39 +43,41 @@ export async function PUT(request: NextRequest, { params }: { params: Promise<{ 
   const event = await prisma.event.findFirst({ where: { id, userId: session.userId } });
   if (!event) return NextResponse.json({ error: "Not found" }, { status: 404 });
 
-  const body = await request.json();
+  // Validated up front: an unparsable date or non-numeric number is a 400,
+  // not the 500 Prisma used to answer with.
+  const body = await request.json().catch(() => null);
+  const parsed = parseEventInput(body, "update");
+  if (!parsed.ok) {
+    return NextResponse.json({ error: parsed.error }, { status: 400 });
+  }
+  const input = parsed.input;
+
   const data: Record<string, unknown> = {};
-  if (body.title !== undefined) data.title = String(body.title);
-  if (body.location !== undefined) data.location = body.location || null;
-  if (body.notes !== undefined) data.notes = body.notes || null;
+  if (input.title !== undefined) data.title = input.title;
+  if (input.location !== undefined) data.location = input.location;
+  if (input.notes !== undefined) data.notes = input.notes;
   if (body.category !== undefined && CATEGORIES.includes(body.category)) data.category = body.category as EventCategory;
-  if (body.start !== undefined) data.startAt = parseWall(String(body.start));
-  if (body.end !== undefined) data.endAt = body.end ? parseWall(String(body.end)) : null;
-  if (body.allDay !== undefined) data.allDay = !!body.allDay;
+  if (input.start !== undefined) data.startAt = parseWall(input.start);
+  if (input.end !== undefined) data.endAt = input.end ? parseWall(input.end) : null;
+  if (input.allDay !== undefined) data.allDay = input.allDay;
   if (body.recurrence !== undefined) {
     data.recurrence = (FREQS.includes(body.recurrence) ? body.recurrence : "none") as RecurrenceFreq;
   }
   // until/count/interval only change when explicitly sent — the edit form
   // always includes `recurrence`, and blanket-resetting these would silently
   // turn a voice-created "next 10 Mondays" into an infinite series on any edit.
-  if (body.recurrenceInterval !== undefined) {
-    data.recurrenceInterval = body.recurrenceInterval > 0 ? Number(body.recurrenceInterval) : 1;
+  if (input.recurrenceInterval !== undefined) data.recurrenceInterval = input.recurrenceInterval;
+  if (input.recurrenceUntil !== undefined) {
+    data.recurrenceUntil = input.recurrenceUntil ? parseWall(input.recurrenceUntil) : null;
   }
-  if (body.recurrenceUntil !== undefined) {
-    data.recurrenceUntil = body.recurrenceUntil ? parseWall(String(body.recurrenceUntil)) : null;
-  }
-  if (body.recurrenceCount !== undefined) {
-    data.recurrenceCount = body.recurrenceCount ? Number(body.recurrenceCount) : null;
-  }
+  if (input.recurrenceCount !== undefined) data.recurrenceCount = input.recurrenceCount;
   // Clearing recurrence entirely does drop the rule's parameters
   if (body.recurrence === "none") {
     data.recurrenceInterval = 1;
     data.recurrenceUntil = null;
     data.recurrenceCount = null;
   }
-  if (body.reminderMinutes !== undefined) {
-    data.reminderMinutes = body.reminderMinutes != null ? Number(body.reminderMinutes) : null;
-  }
+  if (input.reminderMinutes !== undefined) data.reminderMinutes = input.reminderMinutes;
 
   await prisma.event.update({ where: { id: event.id }, data });
   return NextResponse.json({ ok: true });
