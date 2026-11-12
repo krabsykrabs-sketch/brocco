@@ -482,7 +482,7 @@ export default function TodayView() {
         <div className="mb-4 space-y-2">
           {!data.stravaConnected ? (
             <>
-              <Link href="/api/strava/auth?returnTo=/today" className="btn-brocco flex items-center gap-3 px-4 py-3">
+              <Link href="/api/strava/auth?returnTo=/today" prefetch={false} className="btn-brocco flex items-center gap-3 px-4 py-3">
                 <span className="text-lg">🏃</span>
                 <div className="flex-1 text-left">
                   <p className="text-sm font-extrabold">{t("today.connectStravaFirst")}</p>
