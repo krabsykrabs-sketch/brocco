@@ -49,3 +49,6 @@ next-env.d.ts
 
 # Generated exercise-art candidates (curated ones live in public/exercise-art)
 .art-candidates/
+
+# exercise figure review sheets (scripts/render-figures.ts --sheet)
+.figure-sheets/
