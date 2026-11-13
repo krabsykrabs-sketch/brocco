@@ -12,7 +12,7 @@ import { readFileSync } from "fs";
 import { EXERCISE_ART, SAME_PICTURE, ILLUSTRATED_LABELS, artEntryFor, artPathFor, isRightSide, exerciseSlug } from "../src/lib/exercise-art";
 import { EXERCISE_FIGURES } from "../src/lib/exercise-figures";
 import { GUIDES, guideFor } from "../src/lib/exercise-guide";
-import { PRESET_WORKOUTS, CLIMBING_PRESET_WORKOUTS, YOGA_PRESET_WORKOUTS, presetsForSport, flattenSegments, validateWorkoutDefinition } from "../src/lib/guided-workout";
+import { PRESET_WORKOUTS, CLIMBING_PRESET_WORKOUTS, YOGA_PRESET_WORKOUTS, presetsForSport, flattenSegments, validateWorkoutDefinition, estimateDurationMin, CHANGE_SEC, FLOW_CHANGE_SEC, type WorkoutDefinition } from "../src/lib/guided-workout";
 import { LANGUAGES } from "../src/lib/i18n";
 
 let pass = 0;
@@ -78,6 +78,43 @@ for (const lang of LANGUAGES) for (const kind of ["sc", "yoga"] as const) for (c
     ok(`${lang}/${sport}/${p.key}: plays`, flattenSegments(p.definition, lang).some((s) => s.kind === "work"));
   }
 }
+
+console.log("Timeline");
+// Time to change position: never less than a few seconds between two different exercises.
+for (const kind of ["sc", "yoga"] as const) for (const sport of ["running", "climbing"]) for (const p of presetsForSport(sport, "en", kind)) {
+  const segs = flattenSegments(p.definition, "en");
+  const min = kind === "yoga" ? FLOW_CHANGE_SEC : CHANGE_SEC;
+  let prev: (typeof segs)[number] | null = null;
+  let pause = 0;
+  let bad = "";
+  for (const s of segs) {
+    if (s.kind === "work") {
+      const differs = !prev || prev.label !== s.label || prev.art !== s.art;
+      if (differs && pause < min) bad = `${prev?.label ?? "(start)"} → ${s.label}: ${pause}s`;
+      prev = s;
+      pause = 0;
+    } else if (s.kind === "rest" || s.kind === "prep") pause += s.seconds ?? 0;
+    else pause = 0; // a warm-up is not time to get into position
+  }
+  ok(`${sport}/${p.key}: every different exercise has ≥ ${min}s to get into position`, !bad, bad);
+  ok(`${sport}/${p.key}: change segments name what comes next`, segs.filter((s) => s.change).every((s) => !!s.nextUp));
+}
+const back2back: WorkoutDefinition = { blocks: [{ rounds: 2, exercises: [
+  { name: "Plank", mode: "time", workSec: 30 }, { name: "Dead bug", mode: "time", workSec: 30, restSec: 2 },
+  { name: "Hang", mode: "time", workSec: 7, restSec: 3 }, { name: "Hang", mode: "time", workSec: 7 },
+] }] };
+const b2b = flattenSegments(back2back, "en");
+const seq = b2b.map((s) => `${s.kind}${s.change ? "*" : ""}:${s.seconds ?? s.reps}`).join(" ");
+ok("back-to-back exercises get a change segment", /work:30 rest\*:5 work:30/.test(seq), seq);
+ok("a too-short rest before a different exercise is stretched", /work:30 rest:5 work:7/.test(seq), seq);
+ok("the same exercise repeated keeps its prescribed rest", /work:7 rest:3 work:7/.test(seq), seq);
+ok("a new round of a different exercise gets its change", /work:7 rest\*:5 work:30/.test(seq), seq);
+ok("'Get ready' already is the time before the first exercise", /^prep:10 work:30/.test(seq), seq);
+const withWarmup = flattenSegments({ ...back2back, warmupSec: 60 }, "en").slice(0, 4).map((s) => `${s.kind}${s.change ? "*" : ""}`).join(" ");
+ok("after a warm-up there is time to get into the first position", withWarmup === "prep warmup rest* work", withWarmup);
+const flow = flattenSegments({ kind: "yoga", blocks: [{ rounds: 1, exercises: [{ name: "Downward dog", mode: "time", workSec: 30 }, { name: "Child's pose", mode: "time", workSec: 30 }] }] }, "en").map((s) => `${s.kind}${s.change ? "*" : ""}:${s.seconds}`).join(" ");
+ok("a flow moves into every pose, the first included", flow === `prep:5 rest*:${FLOW_CHANGE_SEC} work:30 rest*:${FLOW_CHANGE_SEC} work:30`, flow);
+ok("the duration on the card counts what the player adds", estimateDurationMin(back2back) === Math.max(1, Math.round(b2b.reduce((n, s) => n + (s.seconds ?? 0), 0) / 60)));
 
 console.log(`\n${fail === 0 ? "ALL PASSED — " : ""}${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

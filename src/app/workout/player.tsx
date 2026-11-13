@@ -131,7 +131,10 @@ export default function WorkoutPlayer({ title, definition, workoutId, onExit }: 
     for (let j = idx + 1; j < segments.length; j++) if (segments[j].kind === "work") return segments[j];
     return null;
   }, [segments, idx]);
-  const shown = seg?.kind === "work" ? seg : upcoming;
+  // "Get ready" before a warm-up previews nothing: the next thing is the
+  // warm-up, and an exercise picture there reads as "do this now".
+  const previewing = !!seg && seg.kind !== "work" && !!upcoming && !(seg.kind === "prep" && segments[idx + 1]?.kind === "warmup");
+  const shown = seg?.kind === "work" ? seg : previewing ? upcoming : null;
   const shownHasVisual = !!shown && hasExerciseVisual(shown.label, shown.art);
   // A bare interval timer ("Work") has neither picture nor how-to: nothing to preview.
   const shownIsExercise = !!shown && (shownHasVisual || !!guideFor(shown.label, shown.art, lang));
@@ -215,10 +218,16 @@ export default function WorkoutPlayer({ title, definition, workoutId, onExit }: 
   }, [lang, yoga]);
 
   const announceSegment = useCallback(
-    (s: Segment) => {
+    (s: Segment, next?: Segment, prev?: Segment) => {
       if (yoga) {
-        // Pose name, then the breath/alignment cue — the settle-in is spoken at start.
-        if (s.kind === "work") speak(s.note ? `${s.label}. ${s.note}` : s.label);
+        // The pose is named while you move into it; the hold then starts in
+        // silence. (A pose with no change before it is named as it starts.)
+        const pose = s.change ? next : s.kind === "work" && !prev?.change ? s : null;
+        if (pose) speak(pose.note ? `${pose.label}. ${pose.note}` : pose.label);
+        return;
+      }
+      if (s.change) {
+        if (s.nextUp) speak(`${t("player.next")}: ${s.nextUp}`);
         return;
       }
       if (s.kind === "work") {
@@ -312,13 +321,16 @@ export default function WorkoutPlayer({ title, definition, workoutId, onExit }: 
         setRemaining(s.seconds);
       }
       if (announce) {
+        const prev = segments[newIdx - 1];
         if (yoga) {
-          chime();
+          // The chime ends a hold and starts the move; the hold itself opens with one quiet tone.
+          if (s.kind === "work" && prev?.change) beep(660, 220, 0.14);
+          else chime();
         } else {
           beep(1320, 250);
           buzz(60);
         }
-        announceSegment(s);
+        announceSegment(s, segments[newIdx + 1], prev);
       }
     },
     [segments, beep, chime, buzz, speak, announceSegment, t, yoga]
@@ -600,10 +612,10 @@ export default function WorkoutPlayer({ title, definition, workoutId, onExit }: 
             <h1 className="text-3xl md:text-4xl font-extrabold text-ink mb-1">
               {segLabel}
             </h1>
-            {shown && shownIsExercise && seg.kind !== "work" && (
-              <p className="label-xs mt-2">{t("player.upNext")}: <span className="text-ink">{shown.label}</span></p>
-            )}
-            {shown && shownIsExercise && (
+            {/* Only the exercise being done NOW is drawn in the card. What comes
+                next is a small, dashed, static strip under it — different place,
+                size and style, so a glance never mistakes a preview for an instruction. */}
+            {seg.kind === "work" && shown && shownIsExercise && (
               <button
                 type="button"
                 onClick={openHowTo}
@@ -614,7 +626,7 @@ export default function WorkoutPlayer({ title, definition, workoutId, onExit }: 
                   <ExerciseVisual
                     name={shown.label}
                     art={shown.art}
-                    className={seg.kind === "work" ? "w-60 h-52 md:w-72 md:h-60" : "w-48 h-40 md:w-56 md:h-48"}
+                    className="w-60 h-52 md:w-72 md:h-60"
                   />
                 ) : (
                   <span className="btn-quiet inline-block px-4 py-2 text-xs">{t("guide.howTo")}</span>
@@ -632,7 +644,7 @@ export default function WorkoutPlayer({ title, definition, workoutId, onExit }: 
                 <p className="font-mono font-extrabold tabular-nums leading-none my-3 text-ink" style={{ fontSize: "clamp(3.25rem, 17vw, 6rem)" }}>
                   {fmt(remaining)}
                 </p>
-                {seg.kind === "rest" && (
+                {seg.kind === "rest" && !seg.change && (
                   <button
                     onClick={() => { endTimeRef.current += 15000; setRemaining((r) => r + 15); }}
                     className="btn-quiet px-4 py-1.5 text-xs mb-1"
@@ -662,6 +674,26 @@ export default function WorkoutPlayer({ title, definition, workoutId, onExit }: 
           <p className="text-sm text-sage font-bold mt-4">
             {t("player.next")}: <span className="text-ink">{seg.nextUp}</span>
           </p>
+        )}
+        {!yoga && previewing && shown && shownIsExercise && (
+          <button
+            type="button"
+            onClick={openHowTo}
+            data-testid="up-next"
+            className="mt-4 w-full max-w-sm flex items-center gap-3 rounded-2xl border-2 border-dashed border-moss bg-paper/70 px-3 py-2 text-left"
+            aria-label={`${t("player.upNext")}: ${shown.label}. ${t("guide.open")}`}
+          >
+            {shownHasVisual && (
+              <ExerciseVisual name={shown.label} art={shown.art} animate={false} className="w-16 h-16 flex-shrink-0 opacity-70" />
+            )}
+            <span className="min-w-0 flex-1">
+              <span className="label-xs block">{t("player.upNext")}</span>
+              <span className="block text-base font-extrabold text-ink leading-tight">{shown.label}</span>
+              {(shown.note || guideFor(shown.label, shown.art, lang)?.cue) && (
+                <span className="block text-xs text-moss font-semibold leading-snug truncate">{shown.note || guideFor(shown.label, shown.art, lang)?.cue}</span>
+              )}
+            </span>
+          </button>
         )}
       </div>
 

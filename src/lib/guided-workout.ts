@@ -231,15 +231,9 @@ export function validateWorkoutDefinition(
 const EST_SEC_PER_REP = 3;
 
 export function estimateDurationMin(def: WorkoutDefinition): number {
-  let sec = (def.warmupSec || 0) + (def.cooldownSec || 0);
-  for (const b of def.blocks) {
-    let roundSec = 0;
-    for (const e of b.exercises) {
-      roundSec += e.mode === "time" ? e.workSec! : e.reps! * EST_SEC_PER_REP;
-      roundSec += e.restSec || 0;
-    }
-    sec += roundSec * b.rounds + (b.restBetweenRoundsSec || 0) * Math.max(0, b.rounds - 1);
-  }
+  // Counted off the player's own timeline, so the "~18 min" on the card
+  // includes what the player adds (get-ready, position changes).
+  const sec = flattenSegments(def).reduce((sum, s) => sum + (s.seconds ?? (s.reps ?? 1) * EST_SEC_PER_REP), 0);
   return Math.max(1, Math.round(sec / 60));
 }
 
@@ -259,9 +253,53 @@ export interface Segment {
   nextUp?: string;
   /** exercise-art slug, when the definition specified one */
   art?: string;
+  /**
+   * A short pause the player adds so the athlete can get into the next
+   * position (kind "rest"): not rest the workout prescribed, just the seconds
+   * it takes to go from a plank to lying on your back.
+   */
+  change?: boolean;
 }
 
 const PREP_SEC = 10;
+/** Time to get into a different position. Never less than this between two different exercises. */
+export const CHANGE_SEC = 5;
+/** A flow moves pose to pose without stopping, but the body still has to get there. */
+export const FLOW_CHANGE_SEC = 4;
+
+const samePose = (a: Segment, b: Segment) => a.label === b.label && (a.art ?? "") === (b.art ?? "");
+
+/**
+ * Make sure there is time to change position before every exercise whose
+ * pose differs from the one before it. Definitions routinely put exercises
+ * back to back ("rest 0", every yoga flow), and a countdown that starts while
+ * you are still getting down on the floor is 5 lost seconds and a scramble.
+ *
+ * A prescribed rest that is already long enough is left alone; one that is
+ * too short is stretched; where there is none, a change segment is added.
+ * The same exercise repeated (hangboard repeaters) gets nothing extra.
+ */
+function withPositionChanges(segs: Segment[], changeLabel: string, minSec: number, countPrep: boolean): Segment[] {
+  const out: Segment[] = [];
+  let prevWork: Segment | null = null;
+  for (const seg of segs) {
+    if (seg.kind === "work") {
+      const differs = !prevWork || !samePose(prevWork, seg);
+      if (differs) {
+        const before = out[out.length - 1];
+        const pause = before && (before.kind === "rest" || (countPrep && before.kind === "prep")) ? before : null;
+        if (!pause) {
+          out.push({ kind: "rest", label: changeLabel, seconds: minSec, change: true, ...(seg.context ? { context: seg.context } : {}) });
+        } else if ((pause.seconds ?? 0) < minSec) {
+          pause.seconds = minSec;
+        }
+      }
+      prevWork = seg;
+    }
+    out.push(seg);
+  }
+  return out;
+}
 /** A flow opens with a short "Settle in" instead of a countdown-style "Get ready". */
 const SETTLE_SEC = 5;
 
@@ -320,7 +358,11 @@ export function flattenSegments(def: WorkoutDefinition, lang: Lang = DEFAULT_LAN
     segs.push({ kind: "cooldown", label: t("workout.coolDown"), seconds: def.cooldownSec, note: t("workout.coolDownNote") });
   }
 
-  // Fill nextUp: the next WORK segment after each segment
+  return fillNextUp(withPositionChanges(segs, t("player.changePosition"), CHANGE_SEC, true));
+}
+
+/** nextUp = the next WORK segment after each segment. */
+function fillNextUp(segs: Segment[]): Segment[] {
   for (let i = 0; i < segs.length; i++) {
     for (let j = i + 1; j < segs.length; j++) {
       if (segs[j].kind === "work") {
@@ -357,8 +399,8 @@ function flattenFlow(def: WorkoutDefinition, t: ReturnType<typeof translator>): 
       }
     }
   });
-  for (let i = 0; i < segs.length - 1; i++) segs[i].nextUp = segs[i + 1].label;
-  return segs;
+  // "Settle in" is for arriving and breathing, so the first pose gets its own change too.
+  return fillNextUp(withPositionChanges(segs, t("player.moveInto"), FLOW_CHANGE_SEC, false));
 }
 
 // --- Presets (client-side constants, no DB row, no AI call) ---
