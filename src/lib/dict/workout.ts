@@ -297,6 +297,10 @@ export const en = {
   "player.effortSaved": "Effort saved",
   "player.effortFailed": "Couldn't save your effort",
   "player.saveNote": "Save note",
+  "workout.unfinished": "Unfinished workout",
+  "workout.resumeWorkout": "Resume",
+  "workout.discardUnfinished": "Discard",
+  "workout.resumePill": "Resume workout",
 } as const;
 
 export const de: Partial<Record<keyof typeof en, string>> = {
@@ -579,6 +583,10 @@ export const de: Partial<Record<keyof typeof en, string>> = {
   "player.effortSaved": "Anstrengung gespeichert",
   "player.effortFailed": "Anstrengung konnte nicht gespeichert werden",
   "player.saveNote": "Notiz speichern",
+  "workout.unfinished": "Unfertiges Workout",
+  "workout.resumeWorkout": "Weitermachen",
+  "workout.discardUnfinished": "Verwerfen",
+  "workout.resumePill": "Workout fortsetzen",
 };
 
 export const es: Partial<Record<keyof typeof en, string>> = {
@@ -861,4 +869,8 @@ export const es: Partial<Record<keyof typeof en, string>> = {
   "player.effortSaved": "Esfuerzo guardado",
   "player.effortFailed": "No se pudo guardar tu esfuerzo",
   "player.saveNote": "Guardar nota",
+  "workout.unfinished": "Entreno sin terminar",
+  "workout.resumeWorkout": "Continuar",
+  "workout.discardUnfinished": "Descartar",
+  "workout.resumePill": "Continuar entreno",
 };

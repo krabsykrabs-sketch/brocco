@@ -19,7 +19,13 @@ import HowToSheet from "./how-to-sheet";
 import { useT, useLang } from "@/app/features-provider";
 import { fmtDate, type Lang } from "@/lib/i18n";
 import type { DictKey } from "@/lib/dict";
-import WorkoutPlayer from "./player";
+import WorkoutPlayer, { type PlayerResume } from "./player";
+import {
+  readActiveWorkout,
+  clearActiveWorkout,
+  recordBail,
+  type ActiveWorkoutSnapshot,
+} from "@/lib/workout-resume";
 
 type Tab = "sc" | "yoga";
 const TAB_STORAGE_KEY = "brocco_workout_tab";
@@ -50,6 +56,38 @@ interface ActiveWorkout {
   title: string;
   definition: WorkoutDefinition;
   workoutId: string | null;
+  resume?: PlayerResume;
+}
+
+/** The workout left mid-way — back gesture, app switch — offered back at the top. */
+function ResumeCard({
+  snap,
+  onResume,
+  onDiscard,
+}: {
+  snap: ActiveWorkoutSnapshot;
+  onResume: () => void;
+  onDiscard: () => void;
+}) {
+  const t = useT();
+  const yoga = snap.definition.kind === "yoga";
+  return (
+    <div className="mt-4 bg-sprout border-2 border-ink rounded-xl px-4 py-3 shadow-[2px_2px_0_var(--color-shade)]" data-testid="resume-workout">
+      <p className="label-xs">{t("workout.unfinished")}</p>
+      <p className="text-sm font-extrabold text-ink truncate">{snap.title}</p>
+      <p className="text-xs text-moss font-semibold tabular-nums">
+        {snap.workDone}/{snap.workTotal} {t(yoga ? "workout.posesPlural" : "workout.exercisesPlural")}
+      </p>
+      <div className="flex gap-2 mt-2.5">
+        <button onClick={onResume} className="btn-brocco flex-1 py-2 text-sm">
+          {t("workout.resumeWorkout")} ▶
+        </button>
+        <button onClick={onDiscard} className="btn-quiet px-4 py-2 text-xs">
+          {t("workout.discardUnfinished")}
+        </button>
+      </div>
+    </div>
+  );
 }
 
 /** Everything the preview sheet needs — saved workouts carry extras. */
@@ -374,6 +412,44 @@ function WorkoutViewInner() {
   const [showStalePlan, setShowStalePlan] = useState(false);
   const [generating, setGenerating] = useState<string | null>(null); // status text while Brocco builds
   const [tab, setTab] = useState<Tab>("sc");
+  const [unfinished, setUnfinished] = useState<ActiveWorkoutSnapshot | null>(null);
+
+  // Starting something new replaces the unfinished workout — keep its bail in history.
+  const startPlayer = useCallback((a: ActiveWorkout) => {
+    if (!a.resume) {
+      const prev = readActiveWorkout();
+      if (prev) {
+        recordBail(prev);
+        clearActiveWorkout();
+      }
+    }
+    setUnfinished(null);
+    setActive(a);
+  }, []);
+
+  const resumeUnfinished = useCallback((snap: ActiveWorkoutSnapshot) => {
+    startPlayer({
+      title: snap.title,
+      definition: snap.definition,
+      workoutId: snap.workoutId,
+      resume: { idx: snap.idx, remainingSec: snap.remainingSec, startedAtMs: snap.startedAtMs, elapsedMs: snap.elapsedMs },
+    });
+  }, [startPlayer]);
+
+  // ?resume=1 (the pill on other screens) goes straight back in; otherwise the card offers it.
+  useEffect(() => {
+    const snap = readActiveWorkout();
+    if (!snap) return;
+    if (searchParams.get("resume")) {
+      // Synchronous (Next syncs native replaceState): router.replace would land
+      // after the player has pushed its own history entry and overwrite it.
+      window.history.replaceState(null, "", "/workout");
+      resumeUnfinished(snap);
+    } else {
+      setUnfinished(snap);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // The last tab sticks: someone who lives in the yoga list shouldn't land on Tabata every visit.
   useEffect(() => {
@@ -436,9 +512,9 @@ function WorkoutViewInner() {
   const startSaved = useCallback(
     async (id: string) => {
       const data = await loadSaved(id);
-      if (data) setActive({ title: data.title, definition: data.definition, workoutId: data.workoutId });
+      if (data) startPlayer({ title: data.title, definition: data.definition, workoutId: data.workoutId });
     },
-    [loadSaved]
+    [loadSaved, startPlayer]
   );
 
   const openSaved = useCallback(
@@ -524,8 +600,11 @@ function WorkoutViewInner() {
         title={active.title}
         definition={active.definition}
         workoutId={active.workoutId}
+        resume={active.resume}
         onExit={() => {
           setActive(null);
+          // Left via the back gesture's quit prompt or finished — either way the snapshot is gone.
+          setUnfinished(readActiveWorkout());
           fetchSaved();
         }}
       />
@@ -551,6 +630,19 @@ function WorkoutViewInner() {
           <span className="text-xl animate-pulse">🥦</span>
           <p className="text-sm text-ink font-semibold">{generating}</p>
         </div>
+      )}
+
+      {unfinished && (
+        <ResumeCard
+          snap={unfinished}
+          onResume={() => resumeUnfinished(unfinished)}
+          onDiscard={() => {
+            recordBail(unfinished);
+            clearActiveWorkout();
+            setUnfinished(null);
+            fetchSaved();
+          }}
+        />
       )}
 
       {/* S&C | Yoga */}
@@ -608,7 +700,7 @@ function WorkoutViewInner() {
         </section>
 
         {/* Custom intervals — a timer thing, not a flow thing */}
-        {!yogaTab && <CustomIntervalForm onStart={(def, title) => setActive({ title, definition: def, workoutId: null })} />}
+        {!yogaTab && <CustomIntervalForm onStart={(def, title) => startPlayer({ title, definition: def, workoutId: null })} />}
 
         {/* Saved workouts / flows of this kind */}
         <section>
@@ -659,7 +751,7 @@ function WorkoutViewInner() {
           onClose={() => setPreview(null)}
           onStart={(def, title, workoutId) => {
             setPreview(null);
-            setActive({ title, definition: def, workoutId });
+            startPlayer({ title, definition: def, workoutId });
           }}
           onPinToggle={togglePin}
           onDelete={deleteSaved}

@@ -4,6 +4,7 @@ import "./globals.css";
 import { AppFooter } from "./app-footer";
 import { BottomTabBar } from "./bottom-tabs";
 import { PWAInstallBanner } from "./pwa-banner";
+import { ResumeWorkoutPill } from "./resume-workout-pill";
 import { StravaAutoSync } from "./strava-auto-sync";
 import { ReminderWatcher } from "./reminder-watcher";
 import { FeaturesProvider } from "./features-provider";
@@ -98,6 +99,7 @@ export default async function RootLayout({
           {children}
           <AppFooter />
           <BottomTabBar />
+          <ResumeWorkoutPill />
           {/* The floating voice FAB used to sit on every tab. A second, separate
               chat outside the Chat tab was confusing, and it went unused — voice
               now lives only in Chat, which has its own mic. */}

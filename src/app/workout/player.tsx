@@ -11,6 +11,7 @@ import { useT, useLang } from "@/app/features-provider";
 import { localeFor } from "@/lib/i18n";
 import FlowStage from "./flow-stage";
 import RpePills from "@/app/activity/rpe-pills";
+import { saveActiveWorkout, clearActiveWorkout } from "@/lib/workout-resume";
 
 /**
  * Full-screen workout player. Deadline-based timing (endTime vs Date.now())
@@ -49,8 +50,20 @@ interface PlayerProps {
   definition: WorkoutDefinition;
   /** Saved workout id — enables "log to training" on finish; null for presets */
   workoutId: string | null;
+  /** Picking up a workout that was left mid-way (see lib/workout-resume). */
+  resume?: PlayerResume | null;
   onExit: () => void;
 }
+
+export interface PlayerResume {
+  idx: number;
+  remainingSec: number | null;
+  startedAtMs: number;
+  elapsedMs: number;
+}
+
+/** Marks the history entry the player pushes, so the back gesture lands on it instead of leaving. */
+const HISTORY_MARK = "broccoWorkoutPlayer";
 
 function segEstSec(s: Segment): number {
   return s.seconds ?? (s.reps ? s.reps * EST_SEC_PER_REP : 30);
@@ -80,7 +93,7 @@ const KIND_FILL: Record<Segment["kind"], string> = {
   cooldown: "bg-ghost",
 };
 
-export default function WorkoutPlayer({ title, definition, workoutId, onExit }: PlayerProps) {
+export default function WorkoutPlayer({ title, definition, workoutId, resume, onExit }: PlayerProps) {
   const t = useT();
   const lang = useLang();
   const yoga = definition.kind === "yoga";
@@ -90,9 +103,13 @@ export default function WorkoutPlayer({ title, definition, workoutId, onExit }: 
   const segments = useMemo(() => flattenSegments(definition, lang), [definition, lang]);
   const totalEstSec = useMemo(() => segments.reduce((s, seg) => s + segEstSec(seg), 0), [segments]);
 
-  const [idx, setIdx] = useState(0);
-  const [remaining, setRemaining] = useState(segments[0]?.seconds ?? 0);
-  const [paused, setPaused] = useState(false);
+  // A resumed workout starts where it was left, paused if that was a timed
+  // segment — nobody is in position the moment they come back.
+  const startIdx = resume ? Math.min(Math.max(0, resume.idx), Math.max(0, segments.length - 1)) : 0;
+  const startRemaining = resume?.remainingSec ?? segments[startIdx]?.seconds ?? 0;
+  const [idx, setIdx] = useState(startIdx);
+  const [remaining, setRemaining] = useState(startRemaining);
+  const [paused, setPaused] = useState(!!resume && segments[startIdx]?.seconds != null);
   const [finished, setFinished] = useState(false);
   const [quitPrompt, setQuitPrompt] = useState(false);
   const [soundOn, setSoundOn] = useState(true);
@@ -114,7 +131,14 @@ export default function WorkoutPlayer({ title, definition, workoutId, onExit }: 
   const lastBeepSecRef = useRef<number>(-1);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const wakeLockRef = useRef<{ release: () => Promise<void> } | null>(null);
-  const startedAtRef = useRef<number>(Date.now());
+  const startedAtRef = useRef<number>(resume?.startedAtMs ?? Date.now());
+  // Time spent in the player: what earlier visits clocked plus this one —
+  // the minutes the workout sat in the background don't count.
+  const elapsedBeforeRef = useRef<number>(resume?.elapsedMs ?? 0);
+  const mountedAtRef = useRef<number>(Date.now());
+  const elapsedMs = () => elapsedBeforeRef.current + (Date.now() - mountedAtRef.current);
+  // Set once the workout is over (finished or quit): stop saving it for resume.
+  const exitedRef = useRef(false);
   const soundOnRef = useRef(true);
   const voiceOnRef = useRef(true);
   soundOnRef.current = soundOn;
@@ -302,6 +326,7 @@ export default function WorkoutPlayer({ title, definition, workoutId, onExit }: 
   const goTo = useCallback(
     (newIdx: number, announce = true) => {
       if (newIdx >= segments.length) {
+        exitedRef.current = true; // no resume snapshot for a finished workout
         setFinished(true);
         if (yoga) {
           chime();
@@ -318,6 +343,8 @@ export default function WorkoutPlayer({ title, definition, workoutId, onExit }: 
       lastBeepSecRef.current = -1;
       if (s.seconds != null) {
         endTimeRef.current = Date.now() + s.seconds * 1000;
+        // Skipping while paused: play then starts this segment's full time.
+        pausedRemainingRef.current = s.seconds * 1000;
         setRemaining(s.seconds);
       }
       if (announce) {
@@ -338,10 +365,97 @@ export default function WorkoutPlayer({ title, definition, workoutId, onExit }: 
 
   // Kick off the first segment's clock + announcement
   useEffect(() => {
-    endTimeRef.current = Date.now() + (segments[0]?.seconds ?? 0) * 1000;
-    speak(`${title}. ${t(yoga ? "player.settleIn" : "player.getReady")}`);
+    endTimeRef.current = Date.now() + startRemaining * 1000;
+    pausedRemainingRef.current = startRemaining * 1000;
+    if (!resume) speak(`${title}. ${t(yoga ? "player.settleIn" : "player.getReady")}`);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // --- Keep the workout resumable ---
+  // Saved on every segment change and pause, every few seconds, when the
+  // app goes to the background, and when the player unmounts without the
+  // workout ending — the back gesture or a link elsewhere.
+  const idxRef = useRef(idx);
+  const pausedRef = useRef(paused);
+  idxRef.current = idx;
+  pausedRef.current = paused;
+  const persist = useCallback(() => {
+    if (exitedRef.current) return;
+    const i = idxRef.current;
+    const s = segments[i];
+    if (!s) return;
+    const remainingSec =
+      s.seconds == null
+        ? null
+        : Math.max(0, (pausedRef.current ? pausedRemainingRef.current : endTimeRef.current - Date.now()) / 1000);
+    saveActiveWorkout({
+      title,
+      definition,
+      workoutId,
+      idx: i,
+      remainingSec,
+      workDone: segments.slice(0, i).filter((x) => x.kind === "work").length,
+      workTotal: segments.filter((x) => x.kind === "work").length,
+      startedAtMs: startedAtRef.current,
+      elapsedMs: elapsedBeforeRef.current + (Date.now() - mountedAtRef.current),
+    });
+  }, [segments, title, definition, workoutId]);
+
+  useEffect(() => {
+    if (!finished) persist();
+  }, [idx, paused, finished, persist]);
+
+  useEffect(() => {
+    const iv = setInterval(persist, 5000);
+    const onHide = () => {
+      if (document.visibilityState === "hidden") persist();
+    };
+    document.addEventListener("visibilitychange", onHide);
+    window.addEventListener("pagehide", persist);
+    return () => {
+      clearInterval(iv);
+      document.removeEventListener("visibilitychange", onHide);
+      window.removeEventListener("pagehide", persist);
+      persist();
+    };
+  }, [persist]);
+
+  // The phone's back gesture asks before it ends anything: the player sits
+  // on an extra history entry, and popping it brings up the quit prompt.
+  const onBackRef = useRef<() => void>(() => {});
+  const onExitRef = useRef(onExit);
+  onExitRef.current = onExit;
+  const finishedRef = useRef(finished);
+  finishedRef.current = finished;
+  const leftRef = useRef(false);
+  useEffect(() => {
+    const push = () => window.history.pushState({ ...(window.history.state ?? {}), [HISTORY_MARK]: true }, "");
+    if (!window.history.state?.[HISTORY_MARK]) push();
+    const onPop = () => {
+      if (leftRef.current) return; // our own history.back() from exitPlayer
+      if (finishedRef.current) {
+        // Back on the finish screen: the entry is already popped, just leave.
+        leftRef.current = true;
+        onExitRef.current();
+        return;
+      }
+      push();
+      onBackRef.current();
+    };
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, []);
+
+  /** Leave the player for good — the workout is done or quit. */
+  function exitPlayer() {
+    if (leftRef.current) return;
+    leftRef.current = true;
+    exitedRef.current = true;
+    clearActiveWorkout();
+    // Drop the extra history entry so the next back press isn't a dud.
+    if (window.history.state?.[HISTORY_MARK]) window.history.back();
+    onExit();
+  }
 
   // --- Ticker (timed segments only) ---
   useEffect(() => {
@@ -393,7 +507,10 @@ export default function WorkoutPlayer({ title, definition, workoutId, onExit }: 
   useEffect(() => {
     if (!finished || loggedRef.current) return;
     loggedRef.current = true;
-    const durationMin = Math.max(1, Math.round((Date.now() - startedAtRef.current) / 60000));
+    // Finished: nothing left to resume.
+    exitedRef.current = true;
+    clearActiveWorkout();
+    const durationMin = Math.max(1, Math.round(elapsedMs() / 60000));
     fetch("/api/guided-workouts/sessions", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -457,7 +574,7 @@ export default function WorkoutPlayer({ title, definition, workoutId, onExit }: 
     const done = segments.slice(0, idx).filter((s) => s.kind === "work").length;
     if (done > 0 && !loggedRef.current) {
       loggedRef.current = true;
-      const durationMin = Math.max(1, Math.round((Date.now() - startedAtRef.current) / 60000));
+      const durationMin = Math.max(1, Math.round(elapsedMs() / 60000));
       fetch("/api/guided-workouts/sessions", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -472,8 +589,20 @@ export default function WorkoutPlayer({ title, definition, workoutId, onExit }: 
         keepalive: true,
       }).catch(() => {});
     }
-    onExit();
+    exitPlayer();
   }
+
+  function askQuit() {
+    setQuitPrompt(true);
+    if (!paused) togglePause();
+  }
+  // Back closes an open sheet first; mid-workout it asks before quitting.
+  // (On the finish screen the popstate handler leaves directly.)
+  onBackRef.current = showPlan
+      ? () => setShowPlan(false)
+      : howTo
+        ? closeHowTo
+        : askQuit;
 
   // Overall progress by estimated time
   const elapsedEst = segments.slice(0, idx).reduce((s, sg) => s + segEstSec(sg), 0) + (isTimed && seg ? seg.seconds! - remaining : 0);
@@ -484,7 +613,7 @@ export default function WorkoutPlayer({ title, definition, workoutId, onExit }: 
   const workDone = segments.slice(0, idx).filter((s) => s.kind === "work").length;
 
   if (finished) {
-    const totalMin = Math.max(1, Math.round((Date.now() - startedAtRef.current) / 60000));
+    const totalMin = Math.max(1, Math.round(elapsedMs() / 60000));
     return (
       <div className="fixed inset-0 z-[90] bg-cream flex flex-col items-center justify-center px-6 text-center">
         <p className="text-6xl mb-4">{yoga ? "🧘" : "🥦"}</p>
@@ -548,7 +677,7 @@ export default function WorkoutPlayer({ title, definition, workoutId, onExit }: 
         )}
 
         <div className="w-full max-w-xs">
-          <button onClick={onExit} className="btn-brocco w-full py-3">
+          <button onClick={exitPlayer} className="btn-brocco w-full py-3">
             {t("common.done")}
           </button>
         </div>
@@ -574,7 +703,7 @@ export default function WorkoutPlayer({ title, definition, workoutId, onExit }: 
             &#9776;
           </button>
           <button
-            onClick={() => { setQuitPrompt(true); if (!paused) togglePause(); }}
+            onClick={askQuit}
             className="text-moss hover:text-ink text-2xl leading-none px-1"
             aria-label={t("player.exitWorkout")}
           >
