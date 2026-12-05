@@ -8,10 +8,16 @@ import { LEGS } from "./legs";
 import { CORE } from "./core";
 import { UPPER } from "./upper";
 import { YOGA } from "./yoga";
+import { TRX } from "./trx";
+import { BANDS } from "./bands";
+import { KETTLEBELL } from "./kettlebell";
 
 export const EXERCISE_FIGURES: Record<string, FigureDef> = {
   ...LEGS,
   ...CORE,
   ...UPPER,
   ...YOGA,
+  ...TRX,
+  ...BANDS,
+  ...KETTLEBELL,
 };

@@ -18,6 +18,9 @@ export const MAX_EQUIPMENT = 30;
  */
 export const COMMON_EQUIPMENT_KEYS: Record<string, DictKey> = {
   "Resistance bands": "equipment.resistanceBands",
+  "Long resistance band 10 kg": "equipment.longBand10",
+  "Long resistance band 20 kg": "equipment.longBand20",
+  "Long resistance band 30 kg": "equipment.longBand30",
   "Balance board": "equipment.balanceBoard",
   "Kettlebell": "equipment.kettlebell",
   "Dumbbells": "equipment.dumbbells",

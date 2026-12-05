@@ -46,6 +46,12 @@ export interface Pose {
   lN?: [Pt, Pt] | [Pt, Pt, Pt];
   lF?: [Pt, Pt] | [Pt, Pt, Pt];
   z?: PartKey[];
+  /**
+   * Which way the kettlebell sits from the hand, in degrees (0 = right,
+   * 90 = down). Left out, it carries on along the forearm — a swing. Set it
+   * where gravity or a rack position says otherwise: in every frame or none.
+   */
+  bell?: number;
 }
 
 export type PartKey = "aF" | "lF" | "torso" | "lN" | "aN" | "head";
@@ -56,8 +62,11 @@ export type Prop =
   | { t: "line"; a: Pt; b: Pt; w?: number; front?: boolean }
   | { t: "circle"; c: Pt; r: number; front?: boolean };
 
-/** Where a band or strap is tied: a fixed point, or a joint that moves with the figure. */
-export type Anchor = Pt | "wN" | "wF" | "tN" | "tF" | "kN" | "kF";
+/**
+ * Where a band or strap is tied: a fixed point, or a joint that moves with the
+ * figure — wrist, ankle (`c`), toe, knee, neck or pelvis.
+ */
+export type Anchor = Pt | "wN" | "wF" | "cN" | "cF" | "tN" | "tF" | "kN" | "kF" | "n" | "p";
 
 export interface FigureDef {
   /** 1 frame = a hold; 2-3 = a movement, in the order it happens. */
@@ -67,8 +76,15 @@ export interface FigureDef {
   floor?: number | null;
   /** Dumbbells drawn at the wrists. */
   weights?: "both" | "N" | "F";
-  /** An elastic band drawn as a straight line between two anchors. */
-  band?: [Anchor, Anchor];
+  /** An elastic band drawn taut from anchor to anchor (two, or more to run it under the feet). */
+  band?: Anchor[];
+  /** A suspension trainer: a strap from the fixed point up high to each hand or foot, with a handle there. */
+  straps?: { from: Pt; to: Anchor[] };
+  /**
+   * A kettlebell: in one hand ("N" / "F"), one in each ("pair"), or a single
+   * bell held by both hands ("two"). See `Pose.bell` for which way it sits.
+   */
+  kettlebell?: "N" | "F" | "pair" | "two";
   /**
    * How a movement repeats: "pingpong" (down and back up — the default) or
    * "cycle" (a → b → c → a, for alternating drills).
@@ -172,6 +188,11 @@ export function blendPose(a: Pose, b: Pose, t: number): Pose {
   if (aF) out.aF = aF as [Pt, Pt];
   if (lN) out.lN = lN as [Pt, Pt, Pt];
   if (lF) out.lF = lF as [Pt, Pt, Pt];
+  if (a.bell != null && b.bell != null) {
+    // Turn the short way round.
+    const d = ((((b.bell - a.bell) % 360) + 540) % 360) - 180;
+    out.bell = a.bell + d * t;
+  }
   // Paint order can't blend — switch halfway.
   const z = t < 0.5 ? a.z : b.z;
   if (z) out.z = z;
@@ -244,11 +265,31 @@ function limbShapes(pts: Pt[], widths: number[], fill: Ink): Shape[] {
 
 function anchorPt(pose: Pose, a: Anchor): Pt | null {
   if (typeof a !== "string") return a;
+  if (a === "n" || a === "p") return pose[a];
   const limb = a[0] === "w" ? (a[1] === "N" ? pose.aN : pose.aF) : a[1] === "N" ? pose.lN : pose.lF;
   if (!limb) return null;
   if (a[0] === "w") return limb[1];
   if (a[0] === "k") return limb[0];
+  if (a[0] === "c") return limb[1];
   return limb[2] ?? limb[1];
+}
+
+const BELL_R = 4.4;
+/** Distance from the grip to the middle of the bell. */
+const BELL_DROP = 6;
+
+/** Every kettlebell in a pose: where it is gripped and where its weight sits. */
+function bells(def: FigureDef, pose: Pose): { grip: Pt; at: Pt }[] {
+  const kind = def.kettlebell;
+  if (!kind) return [];
+  const one = (elbow: Pt, grip: Pt) => {
+    const deg = pose.bell ?? (Math.atan2(grip[1] - elbow[1], grip[0] - elbow[0]) * 180) / Math.PI;
+    const rad = (deg * Math.PI) / 180;
+    return { grip, at: [grip[0] + Math.cos(rad) * BELL_DROP, grip[1] + Math.sin(rad) * BELL_DROP] as Pt };
+  };
+  const { aN, aF } = pose;
+  if (kind === "two") return aN && aF ? [one(lerpPt(aN[0], aF[0], 0.5), lerpPt(aN[1], aF[1], 0.5))] : [];
+  return [kind !== "F" ? aN : undefined, kind !== "N" ? aF : undefined].flatMap((arm) => (arm ? [one(arm[0], arm[1])] : []));
 }
 
 function propShape(p: Prop): Shape {
@@ -263,6 +304,18 @@ export function figureShapes(def: FigureDef, pose: Pose): Shape[] {
   const floor = def.floor === undefined ? FLOOR_Y : def.floor;
   if (floor != null) out.push({ k: "line", a: [-50, floor], b: [150, floor], w: 0.9, c: "ink" });
   for (const p of def.props || []) if (!p.front) out.push(propShape(p));
+
+  // Straps hang behind the athlete, so a strap never crosses out a face.
+  const handles: Pt[] = [];
+  if (def.straps) {
+    for (const to of def.straps.to) {
+      const end = anchorPt(pose, to);
+      if (!end) continue;
+      out.push({ k: "line", a: def.straps.from, b: end, w: 1.1, c: "ink" });
+      handles.push(end);
+    }
+    out.push({ k: "circle", c0: def.straps.from, r: 1.8, fill: "gear", stroke: "ink", sw: 1.2 });
+  }
 
   const sN = pose.sN ?? pose.n;
   const sF = pose.sF ?? pose.n;
@@ -285,10 +338,18 @@ export function figureShapes(def: FigureDef, pose: Pose): Shape[] {
   };
   for (const key of pose.z ?? (["aF", "lF", "torso", "lN", "aN", "head"] as PartKey[])) out.push(...parts[key]);
 
+  for (const c0 of handles) out.push({ k: "circle", c0, r: 2.2, fill: "gear", stroke: "ink", sw: 1.3 });
   if (def.band) {
-    const a = anchorPt(pose, def.band[0]);
-    const b = anchorPt(pose, def.band[1]);
-    if (a && b) out.push({ k: "line", a, b, w: 1.5, c: "ink" });
+    const pts = def.band.map((a) => anchorPt(pose, a));
+    for (let i = 0; i < pts.length - 1; i++) {
+      const a = pts[i], b = pts[i + 1];
+      if (a && b) out.push({ k: "line", a, b, w: 1.5, c: "ink" });
+    }
+  }
+  for (const { grip, at } of bells(def, pose)) {
+    // The handle is a loop from the grip to the bell; the bell is solid iron.
+    out.push({ k: "circle", c0: lerpPt(grip, at, 0.3), r: 2.8, fill: "none", stroke: "ink", sw: 1.5 });
+    out.push({ k: "circle", c0: at, r: BELL_R, fill: "ink", stroke: "body", sw: 0.7 });
   }
   if (def.weights) {
     for (const arm of [def.weights !== "F" ? pose.aN : undefined, def.weights !== "N" ? pose.aF : undefined]) {
@@ -344,6 +405,8 @@ export function figureViewBox(def: FigureDef): [number, number, number, number] 
     else { add(pr.a[0], pr.a[1], 1); add(pr.b[0], pr.b[1], 1); }
   }
   for (const anchor of def.band || []) if (typeof anchor !== "string") add(anchor[0], anchor[1], 1);
+  if (def.straps) add(def.straps.from[0], def.straps.from[1], 2.5);
+  for (const p of def.frames) for (const b of bells(def, p)) add(b.at[0], b.at[1], BELL_R + 0.5);
   const floor = def.floor === undefined ? FLOOR_Y : def.floor;
   if (floor != null) y1 = Math.max(y1, floor + 1.5);
   const PAD = 4;
@@ -397,6 +460,9 @@ export function figureProblems(def: FigureDef): string[] {
     const headGap = Math.hypot(p.h[0] - p.n[0], p.h[1] - p.n[1]);
     if (headGap < 5 || headGap > 13) out.push(`frame ${fi + 1}: head is ${headGap.toFixed(1)} from the neck (expect 7-11)`);
   });
+  if (floor != null) {
+    for (const p of def.frames) for (const b of bells(def, p)) if (b.at[1] + BELL_R > floor + 1) out.push(`a kettlebell is below the floor at y ${b.at[1].toFixed(0)}`);
+  }
   const first = def.frames[0];
   for (const p of def.frames.slice(1)) {
     for (const k of limbKeys) {
@@ -410,6 +476,7 @@ export function figureProblems(def: FigureDef): string[] {
         if (len > 4 && b[i] > 4 && (b[i] / len > 1.6 || b[i] / len < 0.6)) out.push(`limb ${k} segment ${i + 1} changes length ${len.toFixed(0)} → ${b[i].toFixed(0)} between frames`);
       });
     }
+    if ((p.bell != null) !== (first.bell != null)) out.push("bell must be set in every frame or none");
     for (const k of ["sN", "sF", "pN", "pF"] as const) if ((p[k] != null) !== (first[k] != null)) out.push(`${k} must be set in every frame or none`);
   }
   return out;

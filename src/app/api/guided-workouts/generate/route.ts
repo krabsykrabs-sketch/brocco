@@ -5,9 +5,10 @@ import { prisma } from "@/lib/db";
 import { rateLimit } from "@/lib/rate-limit";
 import { validateWorkoutDefinition, describeWorkoutValidation, estimateDurationMin, type WorkoutDefinition } from "@/lib/guided-workout";
 import { UTILITY_MODEL } from "@/lib/models";
-import { ILLUSTRATED_LABELS } from "@/lib/exercise-art";
+import { ILLUSTRATED_BY_KIT } from "@/lib/exercise-art";
 import { YOGA_POSE_HINTS } from "@/lib/tools";
 import { resolveLang, LANGUAGE_FULL } from "@/lib/i18n";
+import { normalizeEquipment } from "@/lib/equipment";
 import { sportProfile } from "@/lib/sport";
 import { userTranslator } from "@/lib/i18n-server";
 
@@ -34,7 +35,7 @@ const DEFINITION_SPEC = `Return ONLY a JSON object, no other text:
   }
 }
 "art" is the diagram key: the ILLUSTRATED EXERCISES name in lowercase with hyphens ("Side plank" -> "side-plank", "Calf raises (bent knee)" -> "calf-raises-bent-knee"). ALWAYS set it when an illustrated exercise fits — the picture is chosen by this key, not by the name, so it matters most when the name is written in another language. Omit it only for an exercise with no diagram.
-Rules: bodyweight-only unless equipment was mentioned. Prefer mode "time" (30-45s work) for a smooth timer flow; use "reps" only where counting matters. Left/right exercises are TWO entries. Notes are short form cues. Respect any injuries listed — work around them, never load them.`;
+Rules: use only equipment the athlete has or the request mentions — otherwise bodyweight only, and none at all if the request says so. Prefer mode "time" (30-45s work) for a smooth timer flow; use "reps" only where counting matters. Left/right exercises are TWO entries. Notes are short form cues. Respect any injuries listed — work around them, never load them.`;
 
 const YOGA_SPEC = `Return ONLY a JSON object, no other text:
 {
@@ -113,7 +114,9 @@ export async function POST(request: NextRequest) {
 
   // Sport and language: plan strength sessions used to come out as English
   // sessions "for runners" with no diagram keys, whatever the athlete did.
-  const prefs = await prisma.userProfile.findUnique({ where: { userId }, select: { primarySport: true, language: true } });
+  const prefs = await prisma.userProfile.findUnique({ where: { userId }, select: { primarySport: true, language: true, trainingEquipment: true } });
+  const equipment = normalizeEquipment(prefs?.trainingEquipment);
+  const equipmentBlock = equipment.length ? `\nEQUIPMENT THE ATHLETE HAS: ${equipment.join(", ")}` : "";
   const sp = sportProfile(prefs?.primarySport);
   const lang = resolveLang(prefs?.language);
   // A planned "yoga" session, or a free-form ask that reads as yoga /
@@ -140,11 +143,11 @@ export async function POST(request: NextRequest) {
 
   const sessionNoun = isYoga ? "yoga/mobility flow" : "S&C session";
   const ask = planned
-    ? `Create the guided ${sessionNoun} for this planned workout from a ${sp.athleteNoun}'s training plan:\nTitle: ${planned.title}\nDescription: ${planned.description || "(none)"}\nTarget duration: ${planned.targetDurationMin ? `${planned.targetDurationMin} min` : isYoga ? "12-15 min" : "15-20 min"}${injuryBlock}`
-    : `Create a guided ${sessionNoun} for a ${sp.athleteNoun} who asked: "${freeform}"${injuryBlock}`;
+    ? `Create the guided ${sessionNoun} for this planned workout from a ${sp.athleteNoun}'s training plan:\nTitle: ${planned.title}\nDescription: ${planned.description || "(none)"}\nTarget duration: ${planned.targetDurationMin ? `${planned.targetDurationMin} min` : isYoga ? "12-15 min" : "15-20 min"}${injuryBlock}${isYoga ? "" : equipmentBlock}`
+    : `Create a guided ${sessionNoun} for a ${sp.athleteNoun} who asked: "${freeform}"${injuryBlock}${isYoga ? "" : equipmentBlock}`;
   const system = isYoga
     ? `You are Brocco, a ${sp.coachNoun} designing yoga and mobility flows for ${sp.athleteNoun}s — held poses with breath cues that the app plays with a voice and a soft chime.${sportLine}${languageLine}\n\nPOSES (diagram key, then the plain name): ${YOGA_POSE_HINTS.join(", ")}\n\n${YOGA_SPEC}`
-    : `You are Brocco, a ${sp.coachNoun} designing strength & conditioning sessions for ${sp.athleteNoun}s.${sportLine}${languageLine}\n\nILLUSTRATED EXERCISES (these have diagrams): ${ILLUSTRATED_LABELS.join(", ")}\n\n${DEFINITION_SPEC}`;
+    : `You are Brocco, a ${sp.coachNoun} designing strength & conditioning sessions for ${sp.athleteNoun}s.${sportLine}${languageLine}\n\nILLUSTRATED EXERCISES (these have diagrams): ${ILLUSTRATED_BY_KIT}\n\n${DEFINITION_SPEC}`;
 
   let parsed: { title?: string; focus?: string; definition?: unknown } | null = null;
   let def: WorkoutDefinition | null = null;

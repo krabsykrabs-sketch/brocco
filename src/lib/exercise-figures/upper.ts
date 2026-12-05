@@ -8,7 +8,7 @@ const FL = 86;
 // bar figures are drawn a little smaller (arm 18, torso 20, leg 27) and the
 // floor is pushed to the bottom edge: the gap under the feet is the point.
 const BAR = 18;
-const BAR_FLOOR = 99;
+export const BAR_FLOOR = 99;
 const mir = (q: Pt): Pt => [100 - q[0], q[1]];
 
 /** Hanging from the bar, front view. `sy` shoulder height, `hy` head, `py` pelvis; the arm is given for the left of the picture and mirrored. */
@@ -24,9 +24,9 @@ function onBar(sy: number, hy: number, elbow: Pt, o: { py?: number; wrist?: Pt; 
   };
 }
 
-const DEAD_HANG = onBar(34, 25, [37.5, 26]);
-const CHIN_OVER = onBar(17.5, 8, [37.5, 25.5]);
-const BAR_PROP: FigureDef["props"] = [{ t: "line", a: [22, BAR], b: [78, BAR], w: 2.4, front: true }];
+export const DEAD_HANG = onBar(34, 25, [37.5, 26]);
+export const CHIN_OVER = onBar(17.5, 8, [37.5, 25.5]);
+export const BAR_PROP: FigureDef["props"] = [{ t: "line", a: [22, BAR], b: [78, BAR], w: 2.4, front: true }];
 
 // --- Standing bases ----------------------------------------------------------
 /** Standing tall, side view, facing right. */

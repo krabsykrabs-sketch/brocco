@@ -59,6 +59,11 @@ ok("German name finds the exercise", artEntryFor("Kniebeugen")?.slug === "squats
 ok("side suffix is ignored for lookup", artEntryFor("Side plank (right)")?.slug === "side-plank");
 ok("right side is mirrored", isRightSide("Seitstütz (rechts)") && isRightSide("Plancha lateral (derecha)") && !isRightSide("Side plank (left)"));
 ok("an alias gets the canonical how-to", guideFor("Pigeon stretch", null, "en") === GUIDES.en["pigeon-pose"]);
+ok("shorthand finds the kettlebell exercise", artEntryFor("Goblet squat")?.slug === "kettlebell-goblet-squat" && artEntryFor("KB swings")?.slug === "kettlebell-swing");
+ok("singular and plural find the same exercise", artEntryFor("TRX Y raises")?.slug === "trx-y-raise" && artEntryFor("Band deadlifts")?.slug === "band-deadlift" && artEntryFor("Kettlebell halos")?.slug === "kettlebell-halo");
+ok("a name without the kit never guesses a loaded variant", artEntryFor("Chest press") === null && artEntryFor("Deadlift") === null && artEntryFor("Kettlebell") === null);
+ok("plain names keep their bodyweight picture", artEntryFor("Squats")?.slug === "squats" && artEntryFor("Rows")?.slug === "inverted-rows");
+ok("every label's slug is its own key", EXERCISE_ART.filter((e) => e.equipment).every((e) => exerciseSlug(e.label) === e.slug));
 ok("explicit art key wins over the name", artEntryFor("Übung 3", "plank")?.slug === "plank");
 ok("unknown exercise has no picture", artEntryFor("Underwater basket weaving") === null && artPathFor("Underwater basket weaving") === null);
 ok("scapular pulls do not collapse onto scapular push-ups", artEntryFor("Scapular pulls")?.slug === "scapular-pulls");

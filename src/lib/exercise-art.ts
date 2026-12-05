@@ -17,6 +17,8 @@ export interface ExerciseArt {
   slug: string;
   /** The canonical exercise name Brocco should prefer when writing workouts. */
   label: string;
+  /** Kit the exercise can't be done without. Brocco only offers it to athletes who have it. */
+  equipment?: ExerciseKit;
   /** Pose description handed to the image model. One position, no ambiguity. */
   prompt: string;
   /**
@@ -26,6 +28,8 @@ export interface ExerciseArt {
    */
   views?: Array<{ key: ArtViewKey; prompt: string }>;
 }
+
+export type ExerciseKit = "trx" | "long-band" | "kettlebell";
 
 export type ArtViewKey = "top" | "front" | "side" | "back";
 
@@ -207,6 +211,54 @@ export const EXERCISE_ART: ExerciseArt[] = [
     views: [{ key: "top", prompt: "in frog pose seen from directly above: the knees spread very wide to both sides, shins on the floor angled outward with the feet turned out, the torso flat on the forearms between the knees" }] },
   { slug: "savasana", label: "Savasana (rest)", prompt: "lying flat on the back in savasana, side view: legs straight and slightly apart, arms relaxed at the sides with palms up, eyes closed, completely at rest" },
   { slug: "kneeling-hip-flexor-stretch", label: "Kneeling hip flexor stretch", prompt: "in a kneeling hip flexor stretch, side view: one knee on the floor with the shin behind, front foot flat in front with the knee bent, hips pressed forward, torso upright, hands on the front thigh" },
+
+  // --- Suspension trainer (TRX) ---
+  { slug: "trx-rows", label: "TRX rows", equipment: "trx", prompt: "suspension trainer row, side view: leaning back on the heels facing the anchor, body straight, pulling the chest to the hands" },
+  { slug: "trx-y-raise", label: "TRX Y raise", equipment: "trx", prompt: "suspension trainer Y raise: leaning back facing the anchor, straight arms raised from chest height to overhead" },
+  { slug: "trx-biceps-curl", label: "TRX biceps curl", equipment: "trx", prompt: "suspension trainer biceps curl: leaning back facing the anchor, elbows high, curling the hands to the forehead" },
+  { slug: "trx-chest-press", label: "TRX chest press", equipment: "trx", prompt: "suspension trainer chest press: facing away from the anchor, leaning forward on the toes, pressing from chest to straight arms" },
+  { slug: "trx-triceps-extension", label: "TRX triceps extension", equipment: "trx", prompt: "suspension trainer triceps extension: facing away, leaning forward, bending only the elbows to bring the hands beside the head" },
+  { slug: "trx-fallout", label: "TRX fallout", equipment: "trx", prompt: "suspension trainer fallout: facing away from the anchor, straight arms travelling overhead as the whole body tips forward" },
+  { slug: "trx-squats", label: "TRX squats", equipment: "trx", prompt: "suspension trainer assisted squat: facing the anchor holding the handles, squatting to thighs parallel" },
+  { slug: "trx-single-leg-squat", label: "TRX single-leg squat", equipment: "trx", prompt: "suspension trainer single-leg squat: facing the anchor, one leg held straight in front while squatting on the other" },
+  { slug: "trx-bulgarian-split-squat", label: "TRX Bulgarian split squat", equipment: "trx", prompt: "split squat with the rear foot hanging in a suspension strap behind, front knee bending deeply" },
+  { slug: "trx-hamstring-curl", label: "TRX hamstring curl", equipment: "trx", prompt: "lying face up with both heels in suspension straps, hips lifted, curling the heels toward the buttocks" },
+  { slug: "trx-plank", label: "TRX plank", equipment: "trx", prompt: "forearm plank with both feet suspended in straps behind" },
+  { slug: "trx-pike", label: "TRX pike", equipment: "trx", prompt: "high plank with feet in suspension straps, lifting the hips into an inverted V with straight legs" },
+  { slug: "trx-knee-tucks", label: "TRX knee tucks", equipment: "trx", prompt: "high plank with feet in suspension straps, drawing both knees toward the chest" },
+  { slug: "trx-mountain-climbers", label: "TRX mountain climbers", equipment: "trx", prompt: "high plank with feet in suspension straps, driving one knee at a time toward the chest" },
+
+  // --- Long resistance bands ---
+  { slug: "band-squats", label: "Band squats", equipment: "long-band", prompt: "squat with a long band under the feet and held at the shoulders" },
+  { slug: "band-deadlift", label: "Band deadlift", equipment: "long-band", prompt: "deadlift standing on a long band, from hinged to standing tall" },
+  { slug: "band-good-mornings", label: "Band good mornings", equipment: "long-band", prompt: "good morning with a long band running from under the feet to behind the neck" },
+  { slug: "band-pull-throughs", label: "Band pull-throughs", equipment: "long-band", prompt: "facing away from a low anchor, pulling a long band from between the legs by extending the hips" },
+  { slug: "band-glute-kickbacks", label: "Band glute kickbacks", equipment: "long-band", prompt: "standing leaning slightly forward, kicking one straight leg back against a band on the ankle" },
+  { slug: "band-seated-rows", label: "Band seated rows", equipment: "long-band", prompt: "seated with straight legs, a long band around the feet, rowing to the ribs" },
+  { slug: "band-lat-pulldown", label: "Band lat pulldown", equipment: "long-band", prompt: "half kneeling facing a high anchor, pulling a long band down to the ribs" },
+  { slug: "band-chest-press", label: "Band chest press", equipment: "long-band", prompt: "staggered stance facing away from a chest-height anchor, pressing a long band forward" },
+  { slug: "band-triceps-pushdown", label: "Band triceps pushdown", equipment: "long-band", prompt: "standing facing a high anchor, elbows at the sides, pushing a long band down" },
+  { slug: "band-biceps-curls", label: "Band biceps curls", equipment: "long-band", prompt: "standing on a long band, curling the hands from the thighs to the shoulders" },
+  { slug: "band-overhead-press", label: "Band overhead press", equipment: "long-band", prompt: "front view: standing on a long band, pressing from the shoulders to overhead" },
+  { slug: "band-lateral-raises", label: "Band lateral raises", equipment: "long-band", prompt: "front view: standing on a long band, raising straight arms out to shoulder height" },
+  { slug: "band-wood-chop", label: "Band wood chop", equipment: "long-band", prompt: "front view: pulling a long band from a high anchor on one side down across the body to the opposite hip" },
+  { slug: "band-assisted-pull-ups", label: "Band-assisted pull-ups", equipment: "long-band", prompt: "front view: pull-up on a bar with a long band looped from the bar under one foot" },
+
+  // --- Kettlebell ---
+  { slug: "kettlebell-swing", label: "Kettlebell swing", equipment: "kettlebell", prompt: "two-hand kettlebell swing: from the backswing between the legs to the bell at chest height" },
+  { slug: "kettlebell-deadlift", label: "Kettlebell deadlift", equipment: "kettlebell", prompt: "two-hand kettlebell deadlift from low between the feet to standing tall" },
+  { slug: "kettlebell-goblet-squat", label: "Kettlebell goblet squat", equipment: "kettlebell", prompt: "squat holding a kettlebell at the chest with both hands" },
+  { slug: "kettlebell-split-squat", label: "Kettlebell split squat", equipment: "kettlebell", prompt: "static split squat holding a kettlebell at the chest" },
+  { slug: "kettlebell-single-leg-deadlift", label: "Kettlebell single-leg deadlift", equipment: "kettlebell", prompt: "single-leg deadlift with a kettlebell in one hand, free leg reaching back" },
+  { slug: "kettlebell-rows", label: "Kettlebell rows", equipment: "kettlebell", prompt: "one-arm bent-over kettlebell row in a staggered stance" },
+  { slug: "kettlebell-press", label: "Kettlebell press", equipment: "kettlebell", prompt: "standing one-arm kettlebell press from the rack position to overhead" },
+  { slug: "kettlebell-clean", label: "Kettlebell clean", equipment: "kettlebell", prompt: "one-arm kettlebell clean from the backswing to the rack position at the shoulder" },
+  { slug: "kettlebell-snatch", label: "Kettlebell snatch", equipment: "kettlebell", prompt: "one-arm kettlebell snatch from the backswing to locked out overhead" },
+  { slug: "kettlebell-floor-press", label: "Kettlebell floor press", equipment: "kettlebell", prompt: "lying face up with knees bent, pressing a kettlebell from the elbow on the floor to a straight arm" },
+  { slug: "kettlebell-halo", label: "Kettlebell halo", equipment: "kettlebell", prompt: "standing, circling a kettlebell around the head with both hands" },
+  { slug: "kettlebell-windmill", label: "Kettlebell windmill", equipment: "kettlebell", prompt: "front view: one arm locked overhead with a kettlebell while the torso tips sideways and the other hand reaches down the leg" },
+  { slug: "kettlebell-sumo-squat", label: "Kettlebell sumo squat", equipment: "kettlebell", prompt: "front view: wide stance squat with a kettlebell held between the legs in straight arms" },
+  { slug: "kettlebell-suitcase-carry", label: "Kettlebell suitcase carry", equipment: "kettlebell", prompt: "walking tall with one heavy kettlebell hanging at one side" },
 ];
 
 /**
@@ -235,6 +287,16 @@ function canonical(entry: ExerciseArt): ExerciseArt {
  * Aliased duplicates are left out so new workouts converge on one name.
  */
 export const ILLUSTRATED_LABELS = EXERCISE_ART.filter((e) => !SAME_PICTURE[e.slug]).map((e) => e.label);
+
+const labelsFor = (kit?: ExerciseKit) => EXERCISE_ART.filter((e) => !SAME_PICTURE[e.slug] && e.equipment === kit).map((e) => e.label).join(", ");
+
+/** The same names as a prompt fragment, sorted by the kit they need. */
+export const ILLUSTRATED_BY_KIT = [
+  labelsFor(),
+  `ONLY with a suspension trainer: ${labelsFor("trx")}`,
+  `ONLY with long resistance bands (say which strength in the note, e.g. 20 kg, from the ones the athlete has): ${labelsFor("long-band")}`,
+  `ONLY with a kettlebell: ${labelsFor("kettlebell")}`,
+].join(". ");
 
 /**
  * Names that don't normalise onto a slug by themselves — shorthands and the
@@ -328,6 +390,40 @@ const ALIASES: Record<string, string> = {
   "90-90-hip-stretch": "ninety-ninety-hip-stretch",
   "90-90": "ninety-ninety-hip-stretch",
   "worlds-greatest": "worlds-greatest-stretch",
+  "trx-row": "trx-rows",
+  "trx-squat": "trx-squats",
+  "trx-curl": "trx-biceps-curl",
+  "trx-knee-tuck": "trx-knee-tucks",
+  "trx-press": "trx-chest-press",
+  "kettlebell-swings": "kettlebell-swing",
+  "russian-kettlebell-swing": "kettlebell-swing",
+  "kb-swing": "kettlebell-swing",
+  "kb-swings": "kettlebell-swing",
+  "goblet-squat": "kettlebell-goblet-squat",
+  "goblet-squats": "kettlebell-goblet-squat",
+  "kettlebell-row": "kettlebell-rows",
+  "suitcase-carry": "kettlebell-suitcase-carry",
+  "band-squat": "band-squats",
+  "band-row": "band-seated-rows",
+  "band-rows": "band-seated-rows",
+  "band-curls": "band-biceps-curls",
+  "band-pull-through": "band-pull-throughs",
+  "assisted-pull-ups": "band-assisted-pull-ups",
+  "kettlebell-squat": "kettlebell-goblet-squat",
+  "kettlebell-squats": "kettlebell-goblet-squat",
+  "kettlebell-overhead-press": "kettlebell-press",
+  "band-pulldown": "band-lat-pulldown",
+  "band-pull-down": "band-lat-pulldown",
+  "band-pulldowns": "band-lat-pulldown",
+  "kettlebell-schwung": "kettlebell-swing",
+  "kettlebell-kreuzheben": "kettlebell-deadlift",
+  "goblet-kniebeuge": "kettlebell-goblet-squat",
+  "goblet-kniebeugen": "kettlebell-goblet-squat",
+  "sentadilla-goblet": "kettlebell-goblet-squat",
+  "swing-con-kettlebell": "kettlebell-swing",
+  "trx-rudern": "trx-rows",
+  "remo-en-trx": "trx-rows",
+  "remo-trx": "trx-rows",
   "dead-hang": "hang",
   "hangboard-hang": "hang",
 };
@@ -337,13 +433,20 @@ const ALIASES: Record<string, string> = {
  * finds "hollow body hold" while "Scapular Pulls" does NOT collapse onto
  * "scapular push-ups" — a different exercise that happens to share a word.
  */
+/** "squats" and "squat" are the same word here ("press" stays "press"). */
+const stem = (t: string) => (t.length > 3 && t.endsWith("s") && !t.endsWith("ss") ? t.slice(0, -1) : t);
+const words = (slug: string) => slug.split("-").filter((t) => t.length > 2).map(stem);
+
 function fuzzyEntry(slug: string): ExerciseArt | null {
-  const q = slug.split("-").filter((t) => t.length > 2);
+  const q = words(slug);
   if (q.length === 0) return null;
   let best: ExerciseArt | null = null;
   let bestScore = 0;
   for (const e of EXERCISE_ART) {
-    const tokens = new Set(e.slug.split("-").filter((t) => t.length > 2));
+    // A loaded variant is only a guess when the name asks for that kit: a bare
+    // "Chest press" or "Deadlift" must not turn into a suspension or band drill.
+    if (e.equipment && (q.length < 2 || !q.includes(stem(e.slug.split("-")[0])))) continue;
+    const tokens = new Set(words(e.slug));
     if (!q.every((t) => tokens.has(t))) continue;
     const score = q.length / Math.max(q.length, tokens.size);
     if (score > bestScore) { best = e; bestScore = score; }

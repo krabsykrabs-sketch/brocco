@@ -159,6 +159,9 @@ export const en = {
 
   // Equipment suggestions
   "equipment.resistanceBands": "Resistance bands",
+  "equipment.longBand10": "Long resistance band 10 kg",
+  "equipment.longBand20": "Long resistance band 20 kg",
+  "equipment.longBand30": "Long resistance band 30 kg",
   "equipment.balanceBoard": "Balance board",
   "equipment.kettlebell": "Kettlebell",
   "equipment.dumbbells": "Dumbbells",
@@ -445,6 +448,9 @@ export const de: Partial<Record<keyof typeof en, string>> = {
   "preset.noteOtherHalfTension": "Die andere Hälfte der Körperspannung",
 
   "equipment.resistanceBands": "Widerstandsbänder",
+  "equipment.longBand10": "Langes Widerstandsband 10 kg",
+  "equipment.longBand20": "Langes Widerstandsband 20 kg",
+  "equipment.longBand30": "Langes Widerstandsband 30 kg",
   "equipment.balanceBoard": "Balance Board",
   "equipment.kettlebell": "Kettlebell",
   "equipment.dumbbells": "Kurzhanteln",
@@ -731,6 +737,9 @@ export const es: Partial<Record<keyof typeof en, string>> = {
   "preset.noteOtherHalfTension": "La otra mitad de la tensión corporal",
 
   "equipment.resistanceBands": "Bandas elásticas",
+  "equipment.longBand10": "Banda elástica larga 10 kg",
+  "equipment.longBand20": "Banda elástica larga 20 kg",
+  "equipment.longBand30": "Banda elástica larga 30 kg",
   "equipment.balanceBoard": "Tabla de equilibrio",
   "equipment.kettlebell": "Kettlebell",
   "equipment.dumbbells": "Mancuernas",

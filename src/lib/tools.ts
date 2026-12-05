@@ -1,5 +1,5 @@
 import { prisma } from "@/lib/db";
-import { ILLUSTRATED_LABELS, EXERCISE_ART } from "@/lib/exercise-art";
+import { ILLUSTRATED_BY_KIT, EXERCISE_ART } from "@/lib/exercise-art";
 
 /**
  * The yoga poses among the illustrated exercises, as `art` slugs. A yoga
@@ -581,10 +581,10 @@ export const toolDefinitions: Anthropic.Tool[] = [
   {
     name: "create_workout",
     description:
-      'Create a guided session the user can play in the workout timer (big countdown, voice cues). Two kinds. kind "sc" (default): a strength & conditioning circuit — use when the user asks for a workout to DO now or to save for later ("make me a 20-minute core workout", "something for my hips, no equipment"). Design for runners: bodyweight by default, 10-30 min, left/right sides as separate entries, short form cues in notes. Prefer mode "time" (30-45s work) for flow; "reps" only where counting matters. kind "yoga": a flow of HELD POSES with breath cues (voice + soft chime) — use for yoga, mobility, stretching, wind-down and recovery requests ("a 15-minute hip opener", "something to stretch after my run", "evening yoga"). Yoga rules: every exercise is mode "time" with workSec = the hold (10-300s; typically 30-60s, 60-120s for deep hip/hamstring holds), restSec 0 (poses flow into each other, no rest blocks), no reps; blocks use rounds 1 (rounds 2-3 only for a sequence deliberately repeated, e.g. a sun salutation); left/right poses are two entries; `note` is a short breathing/alignment cue ("exhale, sink the hips", "5 slow breaths, long spine"); `art` is the pose slug — ' +
+      'Create a guided session the user can play in the workout timer (big countdown, voice cues). Two kinds. kind "sc" (default): a strength & conditioning circuit — use when the user asks for a workout to DO now or to save for later ("make me a 20-minute core workout", "something for my hips, no equipment"). Design for runners: bodyweight, plus whatever kit is listed under EQUIPMENT THE ATHLETE HAS, 10-30 min, left/right sides as separate entries, short form cues in notes. Prefer mode "time" (30-45s work) for flow; "reps" only where counting matters. kind "yoga": a flow of HELD POSES with breath cues (voice + soft chime) — use for yoga, mobility, stretching, wind-down and recovery requests ("a 15-minute hip opener", "something to stretch after my run", "evening yoga"). Yoga rules: every exercise is mode "time" with workSec = the hold (10-300s; typically 30-60s, 60-120s for deep hip/hamstring holds), restSec 0 (poses flow into each other, no rest blocks), no reps; blocks use rounds 1 (rounds 2-3 only for a sequence deliberately repeated, e.g. a sun salutation); left/right poses are two entries; `note` is a short breathing/alignment cue ("exhale, sink the hips", "5 slow breaths, long spine"); `art` is the pose slug — ' +
       YOGA_POSE_SLUGS.join(', ') +
       ' — with a plain pose name ("Downward dog", not Sanskrit); 8-25 min total, open gently and end on the floor (child\'s pose, supine twist or savasana). Respect active injuries from the health context. ILLUSTRATED EXERCISES: these have a diagram the athlete sees mid-workout, so prefer them verbatim whenever one fits what you want — ' +
-      ILLUSTRATED_LABELS.join(', ') +
+      ILLUSTRATED_BY_KIT +
       '. Left/right variants keep the name and append " (left)"/" (right)". Use a different exercise only when none of these expresses the movement. LANGUAGE: write title, focus, block labels, exercise names and notes in the athlete\'s PROFILE language — the one named in your LANGUAGE instruction, or English when there is none — even if the athlete typed this message in another language; the "art" key always stays English. After creating, tell the user it\'s ready in the Workouts screen.',
     input_schema: {
       type: "object" as const,
