@@ -3,11 +3,13 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { artEntryFor, artPathFor, isRightSide } from "@/lib/exercise-art";
 import { EXERCISE_FIGURES } from "@/lib/exercise-figures";
+import { exerciseLoop, type ExerciseLoop } from "@/lib/exercise-loops";
 import { figureShapes, figureViewBox, keyPose, poseAt, repSeconds, type FigureDef, type Ink, type Shape } from "@/lib/exercise-figure";
 
 /**
- * The picture of an exercise: an animated figure when we have drawn one, the
- * older still diagram when we haven't, nothing when we know neither.
+ * The picture of an exercise: the 3D animation when there is one, else the
+ * pictogram figure, else the older still diagram, nothing when we know none.
+ * Every library exercise has a 3D animation; figure and still are the fallback when its file cannot load.
  *
  * A "(right)" exercise is the same drawing mirrored, so the two sides of a
  * side plank don't look identical.
@@ -122,10 +124,38 @@ export function FigureSvg({
   );
 }
 
-/** Do we have any picture — figure or still — for this exercise? */
+/**
+ * A rendered 3D animation. An animated image rather than a video: phones block
+ * video autoplay in low-power mode, and the service worker can keep an image
+ * for offline use. If it can't be loaded the caller's fallback is shown.
+ */
+function LoopImg({ loop, mirrored, animate, className, title, fallback }: { loop: ExerciseLoop; mirrored: boolean; animate: boolean; className?: string; title: string; fallback: React.ReactNode }) {
+  const reduced = useReducedMotion();
+  const [failedSrc, setFailedSrc] = useState<string | null>(null);
+  const src = animate && !reduced ? loop.src : loop.still;
+  if (failedSrc === src) return <>{fallback}</>;
+  // The picture's white floor is multiplied away against whatever is behind it: the background in
+  // className if there is one, else the page. Under `opacity` only className's background counts.
+  return (
+    <span className={`block overflow-hidden ${className ?? ""}`}>
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      <img
+        key={src}
+        src={src}
+        alt={title}
+        onError={() => setFailedSrc(src)}
+        // A file that failed before React attached onError never reports it.
+        ref={(el) => { if (el?.complete && el.naturalWidth === 0) setFailedSrc(src); }}
+        className={`w-full h-full object-contain mix-blend-multiply ${mirrored ? "-scale-x-100" : ""}`}
+      />
+    </span>
+  );
+}
+
+/** Do we have any picture — animation, figure or still — for this exercise? */
 export function hasExerciseVisual(name: string, art?: string | null): boolean {
   const entry = artEntryFor(name, art);
-  return !!entry && (!!EXERCISE_FIGURES[entry.slug] || !!artPathFor(name, art));
+  return !!entry && (!!exerciseLoop(entry.slug) || !!EXERCISE_FIGURES[entry.slug] || !!artPathFor(name, art));
 }
 
 export default function ExerciseVisual({
@@ -143,11 +173,13 @@ export default function ExerciseVisual({
   if (!entry) return null;
   const mirrored = isRightSide(name);
   const def = EXERCISE_FIGURES[entry.slug];
-  if (def) return <FigureSvg def={def} mirrored={mirrored} animate={animate} className={className} title={entry.label} />;
   const src = artPathFor(name, art);
-  if (!src) return null;
-  return (
+  const drawing = def ? (
+    <FigureSvg def={def} mirrored={mirrored} animate={animate} className={className} title={entry.label} />
+  ) : src ? (
     // eslint-disable-next-line @next/next/no-img-element
     <img src={src} alt={entry.label} className={`object-contain mix-blend-multiply ${mirrored ? "-scale-x-100" : ""} ${className ?? ""}`} />
-  );
+  ) : null;
+  const loop = exerciseLoop(entry.slug);
+  return loop ? <LoopImg loop={loop} mirrored={mirrored} animate={animate} className={className} title={entry.label} fallback={drawing} /> : drawing;
 }

@@ -5,6 +5,7 @@ import { useT, useLang } from "@/app/features-provider";
 import { guideFor } from "@/lib/exercise-guide";
 import { artEntryFor, artExtraViewsFor, isRightSide, type ArtViewKey } from "@/lib/exercise-art";
 import { EXERCISE_FIGURES } from "@/lib/exercise-figures";
+import { exerciseLoop } from "@/lib/exercise-loops";
 import type { DictKey } from "@/lib/dict";
 
 const VIEW_KEY: Record<ArtViewKey, DictKey> = { top: "art.viewTop", front: "art.viewFront", side: "art.viewSide", back: "art.viewBack" };
@@ -37,7 +38,7 @@ export default function HowToSheet({
   const [flagged, setFlagged] = useState(false);
   // A still can hide which leg crosses which; where a second angle was drawn, show it.
   const entry = artEntryFor(name, art);
-  const extraViews = entry && !EXERCISE_FIGURES[entry.slug] ? artExtraViewsFor(name, art) : [];
+  const extraViews = entry && !exerciseLoop(entry.slug) && !EXERCISE_FIGURES[entry.slug] ? artExtraViewsFor(name, art) : [];
   const closeRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {

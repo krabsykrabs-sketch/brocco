@@ -73,7 +73,7 @@ export default function FlowStage({ seg, pct, elapsedSec, showBreath, shown, onO
           }`}
         >
           {pose && hasVisual ? (
-            <ExerciseVisual name={pose.label} art={pose.art} className={moving ? "w-[78%] h-[78%] opacity-70" : "w-[80%] h-[80%]"} />
+            <ExerciseVisual name={pose.label} art={pose.art} className={moving ? "w-[78%] h-[78%] bg-paper opacity-70" : "w-[80%] h-[80%]"} />
           ) : (
             <span className="text-6xl" aria-hidden="true">🧘</span>
           )}

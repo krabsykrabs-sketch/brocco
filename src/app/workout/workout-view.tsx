@@ -225,7 +225,7 @@ function WorkoutPreview({
                     const row = (
                       <>
                         {hasExerciseVisual(e.name, e.art) && (
-                          <ExerciseVisual name={e.name} art={e.art} animate={false} className="w-12 h-12 flex-shrink-0 rounded-lg bg-cream border border-shade" />
+                          <ExerciseVisual name={e.name} art={e.art} animate={false} className="w-12 h-12 flex-shrink-0 rounded-lg bg-cream border border-shade isolate" />
                         )}
                         <span className="text-sm font-bold text-ink flex-1 min-w-0 text-left">{e.name}</span>
                         <span className="text-[11px] text-sage font-bold tabular-nums flex-shrink-0">

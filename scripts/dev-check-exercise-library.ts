@@ -8,7 +8,7 @@
  * is what stops them drifting apart: an exercise Brocco is told it may use
  * must have all three, and every preset must only use such exercises.
  */
-import { readFileSync } from "fs";
+import { existsSync, readFileSync } from "fs";
 import { EXERCISE_ART, SAME_PICTURE, ILLUSTRATED_LABELS, artEntryFor, artPathFor, isRightSide, exerciseSlug } from "../src/lib/exercise-art";
 import { EXERCISE_FIGURES } from "../src/lib/exercise-figures";
 import { GUIDES, guideFor } from "../src/lib/exercise-guide";
@@ -38,6 +38,13 @@ ok("Brocco is not offered aliased duplicates", !ILLUSTRATED_LABELS.some((l) => S
 console.log("Pictures");
 for (const e of canonical) ok(`${e.slug}: has a figure or a still`, !!EXERCISE_FIGURES[e.slug] || READY.has(e.slug));
 for (const slug of Object.keys(EXERCISE_FIGURES)) ok(`figure ${slug} belongs to a canonical exercise`, canonical.some((e) => e.slug === slug));
+
+const LOOPS = JSON.parse(readFileSync("src/lib/exercise-loops.json", "utf8")) as Record<string, string>;
+for (const e of canonical) ok(`${e.slug}: has an animation`, !!LOOPS[e.slug]);
+for (const slug of Object.keys(LOOPS)) {
+  ok(`animation ${slug} belongs to a canonical exercise`, canonical.some((e) => e.slug === slug));
+  for (const f of [`${slug}.webp`, `${slug}-still.webp`]) ok(`animation file ${f} exists`, existsSync(`public/exercise-art/loops/${f}`));
+}
 
 console.log("How-to texts");
 for (const lang of LANGUAGES) {
