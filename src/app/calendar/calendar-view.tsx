@@ -65,7 +65,8 @@ interface WorkoutDetail {
 
 // "unconfirmed": past, nothing matched, and no way there could have been —
 // asked about instead of being called missed.
-type WorkoutState = "done" | "missed" | "unconfirmed" | "today" | "future";
+// "skipped": the athlete said so — a decision, neither a lapse nor a question.
+type WorkoutState = "done" | "skipped" | "missed" | "unconfirmed" | "today" | "future";
 
 interface ReconciledDay {
   rows: { workout: WorkoutItem; matched: ActivityItem | null; state: WorkoutState }[];
@@ -83,6 +84,8 @@ function reconcileDay(workouts: WorkoutItem[], activities: ActivityItem[], today
     const done = !!matched || w.status === "completed";
     const state: WorkoutState = done
       ? "done"
+      : w.status === "skipped"
+      ? "skipped"
       : w.date < today
         ? isAutoDetectable(w.activityType, stravaConnected) ? "missed" : "unconfirmed"
         : w.date === today ? "today" : "future";
@@ -421,6 +424,11 @@ function WorkoutChip({ workout, matched, state }: { workout: WorkoutItem; matche
           <p className="text-xs font-extrabold text-ink truncate tabular-nums">{matched ? activityDetail(matched, lang, t) || matched.name : t("calendar.completed")}</p>
           {matched && <p className="text-[10px] text-leaf font-bold truncate">{matched.source === "strava" ? "strava" : t("calendar.logged")}</p>}
         </div>
+      ) : state === "skipped" ? (
+        <div className="px-2.5 py-1.5 bg-ghost min-w-0">
+          <p className="label-xs">{t("calendar.actual")}</p>
+          <p className="text-xs font-bold text-moss truncate">{t("confirm.skipped")}</p>
+        </div>
       ) : state === "missed" ? (
         <div className="px-2.5 py-1.5 bg-clay-soft min-w-0">
           <p className="label-xs text-clay!">{t("calendar.missed")}</p>
@@ -610,7 +618,7 @@ function WorkoutDetailCard({
 
         {guided && linked ? (
           <SessionContent session={linked} />
-        ) : guided && linked === null && state !== "done" && state !== "missed" ? (
+        ) : guided && linked === null && state !== "done" && state !== "missed" && state !== "skipped" ? (
           <SessionNotBuiltYet />
         ) : null}
 
@@ -656,6 +664,10 @@ function WorkoutDetailCard({
             <p className="text-sm font-extrabold text-ink">{t("calendar.markedComplete")}</p>
           </div>
         )
+      ) : state === "skipped" ? (
+        <div className="bg-ghost border-t-2 border-ink px-3 py-2">
+          <p className="text-sm font-bold text-moss">{t("confirm.skipped")}</p>
+        </div>
       ) : state === "missed" ? (
         <div className="bg-clay-soft border-t-2 border-ink px-3 py-2">
           <p className="label-xs text-clay!">{t("calendar.missed")}</p>
@@ -1632,7 +1644,7 @@ function MonthGrid({
                 shape: "event" as const,
               })),
               ...reconciled.rows.map(({ workout, state }) => ({
-                title: `${state === "done" ? "✓ " : state === "missed" ? "✗ " : ""}${workout.title}`,
+                title: `${state === "done" ? "✓ " : state === "missed" ? "✗ " : state === "skipped" ? "– " : ""}${workout.title}`,
                 color:
                   state === "done" ? MARK_COLORS.done
                   : state === "missed" ? MARK_COLORS.missed

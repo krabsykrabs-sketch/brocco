@@ -8,7 +8,7 @@ import Link from "next/link";
 import { PageHeader } from "../nav";
 import { categoryMeta, getWorkoutTypeColor } from "@/lib/categories";
 import { useWeeklyGoals, WeeklyGoalsTracker } from "@/app/weekly-goals-tracker";
-import { useScreenContext } from "@/lib/capture-context";
+import { useScreenContext, emitDataChanged } from "@/lib/capture-context";
 import { useApi, apiFetch } from "@/lib/use-api";
 import { localToday, addDaysIso } from "@/lib/local-date";
 import { LoadError, StaleStrip } from "@/app/components/load-state";
@@ -121,6 +121,7 @@ function WorkoutRow({ workout, matched }: { workout: WorkoutItem; matched: Activ
   }
 
   const done = workout.completed || !!matched;
+  const skipped = !done && workout.status === "skipped";
   const details = [
     workout.targetDistanceKm ? `${workout.targetDistanceKm} ${t("common.km")}` : null,
     workout.targetPace,
@@ -131,7 +132,7 @@ function WorkoutRow({ workout, matched }: { workout: WorkoutItem; matched: Activ
   const isStrength = ["strength", "yoga"].includes(workout.workoutType) || ["strength", "yoga"].includes(workout.activityType);
   // Session detail lives in the calendar day view now — the plan tab shows the
   // arc, not individual workouts.
-  const href = isStrength && !done
+  const href = isStrength && !done && !skipped
     ? `/workout?planned=${workout.workoutId}`
     : matched
       ? `/activity/${matched.id}`
@@ -155,7 +156,9 @@ function WorkoutRow({ workout, matched }: { workout: WorkoutItem; matched: Activ
         </div>
       ) : (
         <div className="px-3.5 py-2.5 bg-ghost min-w-0 flex flex-col justify-center">
-          {isStrength ? (
+          {skipped ? (
+            <p className="text-sm font-bold text-moss">{t("confirm.skipped")}</p>
+          ) : isStrength ? (
             <span className="btn-brocco self-start px-3 py-1.5 text-xs">{t("common.start")} ▶</span>
           ) : (
             workout.detectable ? (
@@ -377,9 +380,14 @@ export default function TodayView() {
     const today = localToday();
     if (lastPromo && lastPromo >= today) return;
     apiFetch("/api/plan/promote", { method: "POST" })
-      .then((r) => {
-        if (!r.ok) return;
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d: { promoted?: number; failed?: number } | null) => {
+        // A week that failed to generate is asked for again on the next open
+        // (the server spaces the retries out).
+        if (!d || d.failed) return;
         try { localStorage.setItem("brocco_last_promo", today); } catch { /* blocked */ }
+        // This screen was drawn before the new workouts existed.
+        if (d.promoted) emitDataChanged(["plan"]);
       })
       .catch(() => {});
   }, []);

@@ -6,7 +6,8 @@ import { usePathname } from "next/navigation";
 import { useT } from "./features-provider";
 import { readActiveWorkout, onActiveWorkoutChange, type ActiveWorkoutSnapshot } from "@/lib/workout-resume";
 
-const HIDDEN_ON = ["/workout", "/login", "/signup", "/legal", "/forgot-password", "/reset-password"];
+// In a chat it would sit on top of the message box.
+const HIDDEN_ON = ["/workout", "/chat", "/kitchen/chat", "/login", "/signup", "/legal", "/forgot-password", "/reset-password"];
 
 /**
  * A workout left mid-way (back gesture, a tab, a link) follows you around as

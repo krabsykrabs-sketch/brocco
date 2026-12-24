@@ -40,3 +40,8 @@ export const MANUAL_TYPE_FOR_KIND: Record<string, string> = {
   run: "Run", cycle: "Ride", swim: "Swim", hike: "Hike",
   strength: "WeightTraining", climb: "RockClimbing", yoga: "Yoga", other: "Workout",
 };
+
+/** Strava types that mean the same sport to us ("Workout" and "WeightTraining", "Run" and "TrailRun"). */
+export function sportGroup(stravaActivityType: string): string {
+  return Object.entries(TYPE_MAP).find(([, types]) => types.includes(stravaActivityType))?.[0] ?? stravaActivityType;
+}

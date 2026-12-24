@@ -6,6 +6,7 @@ import { BottomTabBar } from "./bottom-tabs";
 import { PWAInstallBanner } from "./pwa-banner";
 import { ResumeWorkoutPill } from "./resume-workout-pill";
 import { StravaAutoSync } from "./strava-auto-sync";
+import { WorkoutLogSync } from "./workout-log-sync";
 import { ReminderWatcher } from "./reminder-watcher";
 import { FeaturesProvider } from "./features-provider";
 import { BootSplash } from "./boot-splash";
@@ -104,6 +105,7 @@ export default async function RootLayout({
               chat outside the Chat tab was confusing, and it went unused — voice
               now lives only in Chat, which has its own mic. */}
           <StravaAutoSync />
+          <WorkoutLogSync />
           <ReminderWatcher />
           <ToastHost />
           <PWAInstallBanner />

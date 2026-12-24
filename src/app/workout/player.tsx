@@ -12,6 +12,7 @@ import { localeFor } from "@/lib/i18n";
 import FlowStage from "./flow-stage";
 import RpePills from "@/app/activity/rpe-pills";
 import { saveActiveWorkout, clearActiveWorkout } from "@/lib/workout-resume";
+import { logWorkout, type WorkoutLog } from "@/lib/workout-log";
 
 /**
  * Full-screen workout player. Deadline-based timing (endTime vs Date.now())
@@ -125,6 +126,7 @@ export default function WorkoutPlayer({ title, definition, workoutId, resume, on
   const [note, setNote] = useState("");
   const [ratingState, setRatingState] = useState<"open" | "saving" | "saved" | "skipped">("open");
   const loggedRef = useRef(false);
+  const logRef = useRef<WorkoutLog | null>(null);
 
   const endTimeRef = useRef<number>(0);
   const pausedRemainingRef = useRef<number>(0);
@@ -502,6 +504,20 @@ export default function WorkoutPlayer({ title, definition, workoutId, resume, on
     resumeAfterHowToRef.current = false;
   }
 
+  // Stored on the phone first (lib/workout-log): a failure here is "later", never "lost".
+  const sendLog = useCallback(() => {
+    if (!logRef.current) return;
+    setLogState("logging");
+    logWorkout(logRef.current)
+      .then((d) => {
+        setSessionId(d.sessionId);
+        setActivityId(d.activityId);
+        setLogState("logged");
+        emitDataChanged(["activities", "plan"]);
+      })
+      .catch(() => setLogState("failed"));
+  }, []);
+
   // Auto-log the finished session (activity + history row). The philosophy
   // matches capture: it just happens, and Undo is right there.
   useEffect(() => {
@@ -510,22 +526,24 @@ export default function WorkoutPlayer({ title, definition, workoutId, resume, on
     // Finished: nothing left to resume.
     exitedRef.current = true;
     clearActiveWorkout();
-    const durationMin = Math.max(1, Math.round(elapsedMs() / 60000));
-    fetch("/api/guided-workouts/sessions", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ workoutId, title, durationMin, completed: true, startedAtMs: startedAtRef.current }),
-    })
-      .then(async (r) => {
-        if (!r.ok) throw new Error();
-        const d = await r.json();
-        setSessionId(d.sessionId || null);
-        setActivityId(d.activityId || null);
-        setLogState("logged");
-        emitDataChanged(["activities"]);
-      })
-      .catch(() => setLogState("failed"));
-  }, [finished, workoutId, title]);
+    logRef.current = {
+      workoutId,
+      title,
+      kind: yoga ? "yoga" : "sc",
+      durationMin: Math.max(1, Math.round(elapsedMs() / 60000)),
+      completed: true,
+      startedAtMs: startedAtRef.current,
+      finishedAtMs: Date.now(),
+    };
+    sendLog();
+  }, [finished, workoutId, title, yoga, sendLog]);
+
+  // No signal in the gym: try again by itself the moment there is one.
+  useEffect(() => {
+    if (logState !== "failed") return;
+    window.addEventListener("online", sendLog);
+    return () => window.removeEventListener("online", sendLog);
+  }, [logState, sendLog]);
 
   async function undoLog() {
     if (!sessionId) return;
@@ -533,7 +551,7 @@ export default function WorkoutPlayer({ title, definition, workoutId, resume, on
     if (res?.ok) {
       setLogState("undone");
       setActivityId(null);
-      emitDataChanged(["activities"]);
+      emitDataChanged(["activities", "plan"]);
     } else {
       emitToast({ text: t("player.undoFailed"), kind: "error" });
     }
@@ -574,19 +592,15 @@ export default function WorkoutPlayer({ title, definition, workoutId, resume, on
     const done = segments.slice(0, idx).filter((s) => s.kind === "work").length;
     if (done > 0 && !loggedRef.current) {
       loggedRef.current = true;
-      const durationMin = Math.max(1, Math.round(elapsedMs() / 60000));
-      fetch("/api/guided-workouts/sessions", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          workoutId,
-          title,
-          durationMin,
-          completed: false,
-          bailedAtExercise: done,
-          startedAtMs: startedAtRef.current,
-        }),
-        keepalive: true,
+      logWorkout({
+        workoutId,
+        title,
+        kind: yoga ? "yoga" : "sc",
+        durationMin: Math.max(1, Math.round(elapsedMs() / 60000)),
+        completed: false,
+        bailedAtExercise: done,
+        startedAtMs: startedAtRef.current,
+        finishedAtMs: Date.now(),
       }).catch(() => {});
     }
     exitPlayer();
@@ -630,7 +644,10 @@ export default function WorkoutPlayer({ title, definition, workoutId, resume, on
             </p>
           )}
           {logState === "failed" && (
-            <p className="text-xs text-clay font-bold">{t("player.logFailed")}</p>
+            <div className="flex flex-col items-center gap-2">
+              <p className="text-xs text-clay font-bold max-w-xs">{t("player.logFailed")}</p>
+              <button type="button" onClick={sendLog} className="btn-quiet px-4 py-2 text-sm">{t("common.retry")}</button>
+            </div>
           )}
           {logState === "undone" && <p className="text-xs text-sage font-bold">{t("player.notLogged")}</p>}
         </div>
@@ -755,7 +772,8 @@ export default function WorkoutPlayer({ title, definition, workoutId, resume, on
                   <ExerciseVisual
                     name={shown.label}
                     art={shown.art}
-                    className="w-60 h-52 md:w-72 md:h-60"
+                    // Its own panel: the progress fill passes behind the card and would tint the picture.
+                    className="w-60 h-52 md:w-72 md:h-60 rounded-2xl bg-card isolate"
                   />
                 ) : (
                   <span className="btn-quiet inline-block px-4 py-2 text-xs">{t("guide.howTo")}</span>
@@ -813,7 +831,7 @@ export default function WorkoutPlayer({ title, definition, workoutId, resume, on
             aria-label={`${t("player.upNext")}: ${shown.label}. ${t("guide.open")}`}
           >
             {shownHasVisual && (
-              <ExerciseVisual name={shown.label} art={shown.art} animate={false} className="w-16 h-16 flex-shrink-0 opacity-70" />
+              <ExerciseVisual name={shown.label} art={shown.art} animate={false} className="w-16 h-16 flex-shrink-0 rounded-lg bg-card opacity-70" />
             )}
             <span className="min-w-0 flex-1">
               <span className="label-xs block">{t("player.upNext")}</span>

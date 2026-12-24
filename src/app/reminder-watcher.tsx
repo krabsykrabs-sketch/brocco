@@ -5,7 +5,9 @@ import { usePathname } from "next/navigation";
 import { emitToast } from "@/lib/toast";
 import { apiFetch } from "@/lib/use-api";
 import { useDataChanged } from "@/lib/capture-context";
-import { useFeatures, useT } from "./features-provider";
+import { reminderDue, reminderKey, reminderPhrase } from "@/lib/reminder-window";
+import { fmtDate } from "@/lib/i18n";
+import { useFeatures, useLang, useT } from "./features-provider";
 
 /**
  * In-app reminder surfacing: while the app is open, events with a reminder
@@ -32,18 +34,22 @@ const HIDDEN_ON = ["/login", "/signup", "/legal", "/forgot-password", "/reset-pa
 const STORAGE_KEY = "brocco_fired_reminders";
 const REFETCH_MS = 5 * 60 * 1000;
 const CHECK_MS = 30 * 1000;
+const LOOKAHEAD_DAYS = 8;
+
+const pad = (n: number) => String(n).padStart(2, "0");
+const localDay = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 
 function localNowString(): string {
   const d = new Date();
-  const p = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
+  return `${localDay(d)}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
-function minusMinutes(wall: string, minutes: number): string {
-  const d = new Date(`${wall}:00`);
-  d.setMinutes(d.getMinutes() - minutes);
-  const p = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
+/** Today plus a week: a reminder can come well before its event. */
+function eventsUrl(): string {
+  const d = new Date();
+  const from = localDay(d);
+  d.setDate(d.getDate() + LOOKAHEAD_DAYS);
+  return `/api/events?from=${from}&to=${localDay(d)}`;
 }
 
 function loadFired(): Record<string, string> {
@@ -72,9 +78,12 @@ export function ReminderWatcher() {
   // The interval below outlives language changes; it reads the translator from here.
   const t = useT();
   const tRef = useRef(t);
+  const lang = useLang();
+  const langRef = useRef(lang);
   useEffect(() => {
     tRef.current = t;
-  }, [t]);
+    langRef.current = lang;
+  }, [t, lang]);
   // Reminders come from calendar events — off when the calendar feature is off
   const enabled = features.calendar && !HIDDEN_ON.some((p) => pathname.startsWith(p));
 
@@ -85,8 +94,7 @@ export function ReminderWatcher() {
 
     async function fetchToday() {
       try {
-        const today = localNowString().slice(0, 10);
-        const res = await apiFetch(`/api/events?from=${today}&to=${today}`);
+        const res = await apiFetch(eventsUrl());
         if (!res.ok || cancelled) return;
         const data = await res.json();
         eventsRef.current = (data.events || []) as Occurrence[];
@@ -102,8 +110,7 @@ export function ReminderWatcher() {
 
   useDataChanged(["calendar"], () => {
     if (!enabled) return;
-    const today = localNowString().slice(0, 10);
-    apiFetch(`/api/events?from=${today}&to=${today}`)
+    apiFetch(eventsUrl())
       .then((r) => (r.ok ? r.json() : null))
       .then((d) => { if (d) eventsRef.current = d.events || []; })
       .catch(() => {});
@@ -116,21 +123,31 @@ export function ReminderWatcher() {
       const now = localNowString();
       const fired = loadFired();
       for (const e of eventsRef.current) {
-        if (e.reminderMinutes == null || e.allDay || e.continuation) continue;
-        if (fired[e.occurrenceKey]) continue;
-        const remindAt = minusMinutes(e.start, e.reminderMinutes);
-        if (now >= remindAt && now < e.start) {
-          const startTime = e.start.slice(11, 16);
-          const minsLeft = Math.max(1, Math.round((new Date(`${e.start}:00`).getTime() - Date.now()) / 60000));
-          emitToast({
-            text: tRef.current("reminder.toast")
-              .replace("{title}", e.title)
-              .replace("{time}", startTime)
-              .replace("{n}", String(minsLeft)),
-            kind: "info",
-          });
-          markFired(e.occurrenceKey, e.date);
-        }
+        const due = reminderDue(e, now);
+        if (!due) continue;
+        const key = reminderKey(e);
+        if (fired[key]) continue;
+        const p = reminderPhrase(e, now, due.minutesLeft);
+        const date = fmtDate(p.date, langRef.current, { weekday: "short", day: "numeric", month: "short" });
+        const tr = tRef.current;
+        const template = {
+          now: tr("reminder.toastNow"),
+          soon: tr("reminder.toast"),
+          today: tr("reminder.toastToday"),
+          tomorrow: tr("reminder.toastTomorrow"),
+          later: e.allDay ? "⏰ {title} — {date}" : tr("reminder.toastLater"),
+          allDayToday: tr("reminder.toastAllDayToday"),
+          allDayTomorrow: tr("reminder.toastAllDayTomorrow"),
+        }[p.key];
+        emitToast({
+          text: template
+            .replace("{title}", () => e.title)
+            .replace("{time}", p.time)
+            .replace("{date}", date)
+            .replace("{n}", String(p.min)),
+          kind: "info",
+        });
+        markFired(key, e.date);
       }
     }, CHECK_MS);
     return () => clearInterval(interval);

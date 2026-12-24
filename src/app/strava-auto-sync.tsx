@@ -31,7 +31,10 @@ export function StravaAutoSync() {
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
         if (cancelled || !data) return;
-        localStorage.setItem(STORAGE_KEY, todayStr);
+        // Only a day that is really done: a failed or partial pass, or one
+        // running elsewhere, is asked for again on the next open.
+        const unfinished = data.skipped === "error" || data.skipped === "sync_in_progress" || data.storeErrors > 0;
+        if (!unfinished) localStorage.setItem(STORAGE_KEY, todayStr);
         if (data.ok && data.newCount > 0) {
           emitDataChanged(["activities", "plan", "calendar"]);
         }

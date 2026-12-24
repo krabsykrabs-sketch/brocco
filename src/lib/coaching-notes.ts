@@ -110,7 +110,8 @@ export async function consolidateCoachingNotesIfLarge(userId: string): Promise<v
         `KEEP every durable fact: injuries and medical history, physical limitations, preferences (days, times, sports, terrain, food), goals and race history, life constraints, how the athlete likes to be coached, and agreements still in force. ` +
         `MERGE duplicates and near-duplicates into one statement; when two notes conflict, keep the newer one. ` +
         `DROP one-off items whose date has passed (a session missed weeks ago, "test the knee Thursday" long after Thursday), small talk, and anything that is just training data (distances run, sessions completed). ` +
-        `Use a handful of descriptive snake_case keys (e.g. injury_history, preferences, goals, race_history, life_constraints, coaching_style, open_followups); values are short strings, one fact per sentence. Keep the language the notes are written in. ` +
+        `Everything about food — allergies, intolerances, diets, dislikes, what works before training — goes under the key "nutrition", never inside another key, and an allergy or intolerance is never dropped or shortened. ` +
+        `Use a handful of descriptive snake_case keys (e.g. nutrition, injury_history, preferences, goals, race_history, life_constraints, coaching_style, open_followups); values are short strings, one fact per sentence. Keep the language the notes are written in. ` +
         `Return ONLY the JSON object.`,
       messages: [{ role: "user", content: JSON.stringify(visible) }],
     });

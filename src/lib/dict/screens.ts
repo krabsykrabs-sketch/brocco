@@ -243,6 +243,12 @@ export const en = {
   "shell.errorBody": "Something broke on this screen. Your data is safe — try again, or head back to Today.",
   "shell.backToToday": "Back to Today",
   "reminder.toast": "⏰ {title} at {time} (in {n} min)",
+  "reminder.toastNow": "⏰ {title} — starts now ({time})",
+  "reminder.toastToday": "⏰ {title} — today at {time}",
+  "reminder.toastTomorrow": "⏰ {title} — tomorrow at {time}",
+  "reminder.toastLater": "⏰ {title} — {date} at {time}",
+  "reminder.toastAllDayToday": "⏰ {title} — today, all day",
+  "reminder.toastAllDayTomorrow": "⏰ {title} — tomorrow, all day",
 
   // --- Plan (templated, so each language keeps its own word order) ---
   "plan.weekNofTotal": "Week {n} of {total}",
@@ -534,6 +540,12 @@ export const de: Partial<Record<keyof typeof en, string>> = {
   "shell.errorBody": "Auf diesem Bildschirm ist etwas kaputtgegangen. Deine Daten sind sicher — versuch es noch einmal oder geh zurück zu Heute.",
   "shell.backToToday": "Zurück zu Heute",
   "reminder.toast": "⏰ {title} um {time} (in {n} Min.)",
+  "reminder.toastNow": "⏰ {title} — beginnt jetzt ({time})",
+  "reminder.toastToday": "⏰ {title} — heute um {time}",
+  "reminder.toastTomorrow": "⏰ {title} — morgen um {time}",
+  "reminder.toastLater": "⏰ {title} — {date} um {time}",
+  "reminder.toastAllDayToday": "⏰ {title} — heute, ganztägig",
+  "reminder.toastAllDayTomorrow": "⏰ {title} — morgen, ganztägig",
 
   "plan.weekNofTotal": "Woche {n} von {total}",
   "plan.totalWeeksCount": "{total} Wochen",
@@ -822,6 +834,12 @@ export const es: Partial<Record<keyof typeof en, string>> = {
   "shell.errorBody": "Algo se ha roto en esta pantalla. Tus datos están a salvo — inténtalo de nuevo o vuelve a Hoy.",
   "shell.backToToday": "Volver a Hoy",
   "reminder.toast": "⏰ {title} a las {time} (en {n} min)",
+  "reminder.toastNow": "⏰ {title} — empieza ahora ({time})",
+  "reminder.toastToday": "⏰ {title} — hoy a las {time}",
+  "reminder.toastTomorrow": "⏰ {title} — mañana a las {time}",
+  "reminder.toastLater": "⏰ {title} — {date} a las {time}",
+  "reminder.toastAllDayToday": "⏰ {title} — hoy, todo el día",
+  "reminder.toastAllDayTomorrow": "⏰ {title} — mañana, todo el día",
 
   "plan.weekNofTotal": "Semana {n} de {total}",
   "plan.totalWeeksCount": "{total} semanas",

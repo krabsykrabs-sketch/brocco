@@ -26,7 +26,7 @@ export async function POST(request: NextRequest) {
       !rateLimit(`login-ip:${ip}`, 30, 15 * 60 * 1000) ||
       // No IP in this key: brute force against one account is capped even if
       // every request arrives with a different forged address.
-      !rateLimit(`login-email:${email.toLowerCase()}`, 25, 60 * 60 * 1000)
+      !rateLimit(`login-email:${String(email).toLowerCase().trim()}`, 25, 60 * 60 * 1000)
     ) {
       return NextResponse.json(
         { error: t("api.auth.tooManyAttemptsMinutes") },

@@ -1,3 +1,4 @@
+import { foodNotes } from "@/lib/food-notes";
 import { prisma } from "@/lib/db";
 import { reconcileWeek, currentWeekStart } from "@/lib/weekly-goals";
 import { normalizeEquipment } from "@/lib/equipment";
@@ -1143,9 +1144,7 @@ export async function buildKitchenContext(userId: string): Promise<string> {
   const notes = profile.coachingNotes && typeof profile.coachingNotes === "object" && !Array.isArray(profile.coachingNotes)
     ? (profile.coachingNotes as Record<string, unknown>)
     : {};
-  const foodLines = Object.entries(notes)
-    .filter(([k, v]) => !k.startsWith("_") && v != null && /nutri|food|diet|allerg|intoler|eat|meal|cook|kitchen|fuel/i.test(k))
-    .map(([k, v]) => `- ${k}: ${(typeof v === "string" ? v : JSON.stringify(v)).slice(0, 500)}`);
+  const foodLines = foodNotes(notes);
   const foodBlock = foodLines.length > 0 ? `FOOD NOTES (from the coach's notes):\n${foodLines.join("\n")}` : "";
 
   const [figures, upcoming] = await Promise.all([

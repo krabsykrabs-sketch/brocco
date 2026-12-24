@@ -50,11 +50,17 @@ export async function GET() {
     });
 
     const stravaConnected = !!profile.stravaAccessToken;
+    // One activity ticks off one session: with two runs planned, the morning
+    // run must not complete the evening one as well.
+    const usedToday = new Set<string>();
+    const matchToday = (activityType: string): boolean => {
+      const a = todayActivities.find((x) => !usedToday.has(x.id) && isCompatibleType(activityType, x.activityType));
+      if (a) usedToday.add(a.id);
+      return !!a;
+    };
     const workouts = agenda.workouts.map((w) => ({
       ...w,
-      completed:
-        w.status === "completed" ||
-        todayActivities.some((a) => isCompatibleType(w.activityType, a.activityType)),
+      completed: (w.workoutType !== "rest" && matchToday(w.activityType)) || w.status === "completed",
       // False = the app has no way to notice this session happening, so the
       // UI offers a one-tap Done / Skipped instead of waiting for a sync.
       detectable: isAutoDetectable(w.activityType, stravaConnected),

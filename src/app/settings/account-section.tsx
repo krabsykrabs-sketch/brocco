@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { useT } from "@/app/features-provider";
+import { clearPendingWorkoutLogs } from "@/lib/workout-log";
 import { apiFetch, apiJson, clearApiCache, jsonInit } from "@/lib/use-api";
 import { emitToast } from "@/lib/toast";
 import { failureText } from "./shared";
@@ -36,6 +37,7 @@ export function AccountSection() {
     }
     // Gone. Stay "deleting" until the navigation takes over.
     clearApiCache();
+    clearPendingWorkoutLogs();
     window.location.assign("/login");
   }
 
@@ -52,6 +54,7 @@ export function AccountSection() {
       return;
     }
     clearApiCache();
+    clearPendingWorkoutLogs();
     window.location.assign("/login");
   }
 

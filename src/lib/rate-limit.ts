@@ -6,6 +6,7 @@
 
 interface Window {
   timestamps: number[];
+  windowMs: number;
 }
 
 const buckets = new Map<string, Window>();
@@ -22,7 +23,7 @@ export function rateLimit(key: string, limit: number, windowMs: number): boolean
   if (now - lastSweep > 10 * 60 * 1000) {
     lastSweep = now;
     for (const [k, w] of buckets) {
-      if (w.timestamps.length === 0 || w.timestamps[w.timestamps.length - 1] < now - windowMs) {
+      if (w.timestamps.length === 0 || w.timestamps[w.timestamps.length - 1] < now - w.windowMs) {
         buckets.delete(k);
       }
     }
@@ -30,7 +31,7 @@ export function rateLimit(key: string, limit: number, windowMs: number): boolean
 
   let bucket = buckets.get(key);
   if (!bucket) {
-    bucket = { timestamps: [] };
+    bucket = { timestamps: [], windowMs };
     buckets.set(key, bucket);
   }
 

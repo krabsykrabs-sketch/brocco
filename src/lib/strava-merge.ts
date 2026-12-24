@@ -14,6 +14,8 @@
  *     those columns and replaced the detailed raw payload with the thin one.
  */
 
+import { sportGroup } from "@/lib/activity-types";
+
 /**
  * Columns both the athlete (PATCH /api/activities/[id]) and the Strava upsert
  * write. Only these are ever recorded in Activity.userEditedFields — `notes`
@@ -99,4 +101,42 @@ export function stravaUpdateFor<T extends Record<string, unknown>>(
     out[key] = value;
   }
   return out;
+}
+
+export interface SessionFacts {
+  activityType: string;
+  startDateLocal: Date;
+  durationMin: number;
+  distanceKm: number | null;
+}
+
+/** How far apart two recordings of one session may start (watch started late, timer started early). */
+const TWIN_START_TOLERANCE_MS = 60 * 60 * 1000;
+
+/** "Done" and undated logs are stamped 12:00:00 sharp: a day, not a time. */
+function hasNoRealTime(d: Date): boolean {
+  return d.getUTCHours() === 12 && d.getUTCMinutes() === 0 && d.getUTCSeconds() === 0;
+}
+
+/**
+ * Do these two describe the same session? Same sport, close in time (or one
+ * without a real time), and nothing that contradicts it: distances within a
+ * quarter of each other, and — where only the day is known — a duration that
+ * is at least in the same league. Two runs on one day must stay two runs.
+ * Callers only pass rows of the same day.
+ */
+export function isSameSession(a: SessionFacts, b: SessionFacts): boolean {
+  if (sportGroup(a.activityType) !== sportGroup(b.activityType)) return false;
+  if (a.distanceKm && b.distanceKm && Math.abs(a.distanceKm - b.distanceKm) > 0.25 * Math.max(a.distanceKm, b.distanceKm)) return false;
+  if (hasNoRealTime(a.startDateLocal) || hasNoRealTime(b.startDateLocal)) {
+    const longer = Math.max(a.durationMin, b.durationMin);
+    return Math.min(a.durationMin, b.durationMin) * 2.5 >= longer;
+  }
+  return Math.abs(a.startDateLocal.getTime() - b.startDateLocal.getTime()) <= TWIN_START_TOLERANCE_MS;
+}
+
+/** The hand-made row an incoming Strava activity should take over; closest start wins. */
+export function pickManualTwin<T extends SessionFacts>(manual: T[], incoming: SessionFacts): T | null {
+  const gap = (m: T) => Math.abs(m.startDateLocal.getTime() - incoming.startDateLocal.getTime());
+  return manual.filter((m) => isSameSession(m, incoming)).sort((x, y) => gap(x) - gap(y))[0] ?? null;
 }

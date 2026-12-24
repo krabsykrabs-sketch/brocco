@@ -54,6 +54,7 @@ import {
 } from "@/lib/prompt-text";
 import { buildConsolidatedNotes, renderCoachingNotes, ARCHIVE_KEY, ORIGINAL_KEY, ARCHIVE_MAX_CHARS } from "@/lib/coaching-notes";
 import { toolDefinitions, toolsForKitchen, toolsForFeatures } from "@/lib/tools";
+import { foodNotes } from "@/lib/food-notes";
 import { unsupportedKm } from "@/lib/number-guard";
 
 let pass = 0, fail = 0;
@@ -404,6 +405,21 @@ section("7. notes archive, adjust window, timezone, language, tool schemas");
   check("kitchen tool list is never empty, even with the feature off", toolsForKitchen({ calendar: false, kitchen: false }).length >= 1);
   check("the coach chat still gets all 14 tools", toolsForFeatures({ calendar: true, kitchen: true }).length === 14);
   check("tool definitions serialise identically twice (cache-stable)", JSON.stringify(toolsForFeatures({ calendar: true, kitchen: true })) === JSON.stringify(toolsForFeatures({ calendar: true, kitchen: true })));
+}
+
+console.log("\nfood notes for the kitchen chat");
+{
+  const text = (n: Record<string, unknown>) => foodNotes(n).join("\n");
+  check("a food key passes whole", text({ nutrition: "Gel every 30 min. Likes rice." }).includes("Likes rice"));
+  check("an allergy filed under preferences is found", text({ preferences: "Runs in the morning. Allergic to peanuts." }).includes("Allergic to peanuts"));
+  check("…without the unrelated sentence", !text({ preferences: "Runs in the morning. Allergic to peanuts." }).includes("morning"));
+  check("German: Laktoseintoleranz", text({ gesundheit: "Knie links empfindlich. Hat Laktoseintoleranz." }).includes("Laktose"));
+  check("German: verträgt keine Milch", text({ sonstiges: "Verträgt keine Milch." }).length > 0);
+  check("Spanish: alergia", text({ preferencias: "Tiene alergia a los frutos secos." }).length > 0);
+  check("nested notes keep their key", text({ health: { allergies: "shellfish", knee: "left, sore" } }).includes("allergies: shellfish"));
+  check('"repeat", "great", "heat" are not food', text({ training: "Great repeats in the heat. Heavy feet." }) === "");
+  check("an allergy late in a long note is not cut off", text({ misc: `${"Runs a lot. ".repeat(200)}Coeliac.` }).includes("Coeliac"));
+  check("bookkeeping keys stay out", text({ _before_consolidation: { food: "x" } }) === "");
 }
 
 console.log(`\n${fail === 0 ? "ALL PASSED" : "FAILURES"} — ${pass} passed, ${fail} failed`);

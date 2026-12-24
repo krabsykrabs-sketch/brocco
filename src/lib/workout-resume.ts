@@ -1,6 +1,7 @@
 "use client";
 
 import type { WorkoutDefinition } from "@/lib/guided-workout";
+import { logWorkout } from "@/lib/workout-log";
 
 /**
  * The workout that is running, kept in localStorage so leaving the player —
@@ -90,19 +91,16 @@ export function onActiveWorkoutChange(cb: () => void): () => void {
  * Throwing away an unfinished workout records the bail for history, the
  * same as Quit in the player — but only once something was actually done.
  */
-export function recordBail(s: Pick<ActiveWorkoutSnapshot, "workoutId" | "title" | "workDone" | "startedAtMs" | "elapsedMs">) {
+export function recordBail(s: Pick<ActiveWorkoutSnapshot, "workoutId" | "title" | "definition" | "workDone" | "startedAtMs" | "elapsedMs" | "savedAtMs">) {
   if (s.workDone <= 0) return;
-  fetch("/api/guided-workouts/sessions", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      workoutId: s.workoutId,
-      title: s.title,
-      durationMin: Math.max(1, Math.round(s.elapsedMs / 60000)),
-      completed: false,
-      bailedAtExercise: s.workDone,
-      startedAtMs: s.startedAtMs,
-    }),
-    keepalive: true,
+  logWorkout({
+    workoutId: s.workoutId,
+    title: s.title,
+    kind: s.definition.kind === "yoga" ? "yoga" : "sc",
+    durationMin: Math.max(1, Math.round(s.elapsedMs / 60000)),
+    completed: false,
+    bailedAtExercise: s.workDone,
+    startedAtMs: s.startedAtMs,
+    finishedAtMs: s.savedAtMs,
   }).catch(() => {});
 }

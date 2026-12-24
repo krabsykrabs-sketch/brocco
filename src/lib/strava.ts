@@ -1,9 +1,10 @@
 import { prisma } from "@/lib/db";
 import type { Activity } from "@prisma/client";
+import { parseWall, wallDateString, addDaysWall } from "@/lib/schedule";
 import { userTranslator } from "@/lib/i18n-server";
 import { fetchWithTimeout } from "@/lib/fetch-timeout";
 import { encryptToken, decryptToken, decryptTokenDetailed } from "@/lib/token-crypto";
-import { isDetailPayload, stravaUpdateFor } from "@/lib/strava-merge";
+import { isDetailPayload, stravaUpdateFor, pickManualTwin, mergeEditedFields } from "@/lib/strava-merge";
 
 const STRAVA_API = "https://www.strava.com/api/v3";
 const STRAVA_OAUTH = "https://www.strava.com/oauth";
@@ -465,6 +466,40 @@ export async function storeStravaActivity(
       )
     : incoming;
 
+  // The same session may already be here by hand: played in the workout
+  // timer, ticked off with "Done", or told to the coach. Strava's copy takes
+  // over that row instead of standing next to it and counting twice.
+  if (!existing) {
+    const dayStart = parseWall(wallDateString(startDateLocal));
+    const manual = await prisma.activity.findMany({
+      where: { userId, source: "manual", stravaId: null, startDateLocal: { gte: dayStart, lt: addDaysWall(dayStart, 1) } },
+      select: { id: true, name: true, activityType: true, startDateLocal: true, durationMin: true, distanceKm: true, perceivedEffort: true, userEditedFields: true },
+      orderBy: { startDateLocal: "asc" },
+    });
+    const twin = pickManualTwin(
+      manual.map((m) => ({ ...m, durationMin: Number(m.durationMin), distanceKm: m.distanceKm == null ? null : Number(m.distanceKm) })),
+      { activityType: data.activityType, startDateLocal, durationMin, distanceKm }
+    );
+    if (twin) {
+      // Their title and effort stay, and stay protected from the next re-import.
+      const keepEffort = twin.perceivedEffort != null;
+      // Conditional: of two imports racing for one manual row, one gets it.
+      const claimed = await prisma.activity
+        .updateMany({
+          where: { id: twin.id, stravaId: null },
+          data: {
+            ...data,
+            name: twin.name,
+            ...(keepEffort ? { perceivedEffort: twin.perceivedEffort } : {}),
+            userEditedFields: mergeEditedFields(twin.userEditedFields, keepEffort ? ["name", "perceivedEffort"] : ["name"]),
+          },
+        })
+        // Another import stored this stravaId in the meantime: the upsert below handles it.
+        .catch(() => ({ count: 0 }));
+      if (claimed.count > 0) return prisma.activity.findUnique({ where: { id: twin.id } });
+    }
+  }
+
   // Upsert by userId+stravaId composite unique for deduplication
   // This allows multiple users to have the same Strava activity
   const result = await prisma.activity.upsert({
@@ -552,7 +587,10 @@ export async function syncRecentActivities(
   const profile = await prisma.userProfile.findUnique({ where: { userId } });
   const timezone = profile?.timezone || "Europe/Berlin";
 
-  const OVERLAP_MS = 60 * 60 * 1000; // 1 hour, absorbs clock skew / late edits
+  // A week, because `after` filters on when an activity STARTED, not when it
+  // reached Strava: a watch that syncs on Sunday delivers Thursday's run
+  // behind the cursor. Storing is idempotent, so re-reading costs little.
+  const OVERLAP_MS = 7 * 24 * 60 * 60 * 1000;
   const DEFAULT_LOOKBACK_MS = 30 * 24 * 60 * 60 * 1000; // first auto-sync: 30 days
   // The cursor as stored, unless the caller overrides it (kept for callers
   // that want to re-scan from an earlier point).

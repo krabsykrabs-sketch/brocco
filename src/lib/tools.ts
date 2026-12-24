@@ -33,6 +33,8 @@ import {
   isWorkoutType,
   isActivityKind,
   parseIsoDay,
+  isUuid,
+  fieldsFromValues,
   describeFailures,
   adjustWindowError,
   type PlanChange,
@@ -1288,6 +1290,9 @@ async function handleQueryData(
   }
 }
 
+const MISSING_ID = (field: string) =>
+  `${field} is missing or not a valid id. Nothing was changed. Look the item up first and pass its exact ${field}.`;
+
 // --- adjust_plan ---
 
 async function handleAdjustPlan(
@@ -1425,16 +1430,21 @@ async function handleAdjustPlan(
         continue;
       }
 
-      if (u.distance !== undefined) updateData.targetDistanceKm = Number(u.distance);
-      if (u.pace !== undefined) updateData.targetPace = String(u.pace);
-      if (u.duration !== undefined) updateData.targetDurationMin = Number(u.duration);
+      // Same rules as modify_plan. An unchecked Number("8 km") is NaN, which
+      // Prisma refuses by throwing — after earlier adjustments were written.
+      const { data: fields, error: fieldError } = fieldsFromValues(u, "update_targets");
+      if (fieldError) {
+        results.push({ workoutId: adj.workout_id, action: adj.action, success: false, error: `${fieldError} Nothing was changed.` });
+        continue;
+      }
+      Object.assign(updateData, fields);
 
       // Moving a session within the week is the single most common request
       // ("do Saturday's run today instead"), and the model kept sending `date`
       // here regardless of what the schema said. Handle it rather than reject.
       if (u.date !== undefined) {
-        const newDate = new Date(String(u.date));
-        if (Number.isNaN(newDate.getTime())) {
+        const newDate = parseIsoDay(u.date);
+        if (!newDate) {
           results.push({
             workoutId: adj.workout_id,
             action: adj.action,
@@ -1586,8 +1596,8 @@ async function applyRestDaySwap(
       error: "swap_rest_day needs `updates.date` (the ISO date to move the workout to) or `updates.swap_with_workout_id`.",
     };
   }
-  const newDate = new Date(dateStr);
-  if (Number.isNaN(newDate.getTime())) {
+  const newDate = parseIsoDay(dateStr);
+  if (!newDate) {
     return { success: false, error: `"${dateStr}" is not a valid ISO date.` };
   }
 
@@ -2000,7 +2010,9 @@ async function handleManageEvent(
   }
 
   if (action === "update") {
-    const event = await prisma.event.findFirst({ where: { id: input.event_id as string, userId } });
+    // Without this check a missing id means "no filter" to Prisma: any event of the user.
+    if (!isUuid(input.event_id)) return { success: false, error: MISSING_ID("event_id") };
+    const event = await prisma.event.findFirst({ where: { id: input.event_id, userId } });
     if (!event) return { success: false, error: "Event not found" };
 
     const data: Record<string, unknown> = {};
@@ -2048,7 +2060,9 @@ async function handleManageEvent(
   }
 
   if (action === "delete") {
-    const event = await prisma.event.findFirst({ where: { id: input.event_id as string, userId } });
+    // Without this check a missing id means "no filter" to Prisma: any event of the user.
+    if (!isUuid(input.event_id)) return { success: false, error: MISSING_ID("event_id") };
+    const event = await prisma.event.findFirst({ where: { id: input.event_id, userId } });
     if (!event) return { success: false, error: "Event not found" };
 
     if (input.delete_scope === "occurrence" && event.recurrence !== "none") {
@@ -2212,7 +2226,9 @@ async function handleManageRecipe(
   }
 
   if (action === "get") {
-    const recipe = await prisma.recipe.findFirst({ where: { id: input.recipe_id as string, userId } });
+    // Without this check a missing id means "no filter" to Prisma: any recipe of the user.
+    if (!isUuid(input.recipe_id)) return { success: false, error: MISSING_ID("recipe_id") };
+    const recipe = await prisma.recipe.findFirst({ where: { id: input.recipe_id, userId } });
     if (!recipe) return { success: false, error: "Recipe not found" };
     // Recipe text comes from photo scans, pasted web pages and dictation —
     // the least trustworthy text in the app. It goes to the model flattened
@@ -2266,7 +2282,9 @@ async function handleManageRecipe(
   }
 
   if (action === "cooked") {
-    const recipe = await prisma.recipe.findFirst({ where: { id: input.recipe_id as string, userId } });
+    // Without this check a missing id means "no filter" to Prisma: any recipe of the user.
+    if (!isUuid(input.recipe_id)) return { success: false, error: MISSING_ID("recipe_id") };
+    const recipe = await prisma.recipe.findFirst({ where: { id: input.recipe_id, userId } });
     if (!recipe) return { success: false, error: "Recipe not found" };
     await prisma.recipe.update({ where: { id: recipe.id }, data: { timesCooked: { increment: 1 } } });
     return {
@@ -2277,7 +2295,9 @@ async function handleManageRecipe(
   }
 
   if (action === "delete") {
-    const recipe = await prisma.recipe.findFirst({ where: { id: input.recipe_id as string, userId } });
+    // Without this check a missing id means "no filter" to Prisma: any recipe of the user.
+    if (!isUuid(input.recipe_id)) return { success: false, error: MISSING_ID("recipe_id") };
+    const recipe = await prisma.recipe.findFirst({ where: { id: input.recipe_id, userId } });
     if (!recipe) return { success: false, error: "Recipe not found" };
     await prisma.recipe.delete({ where: { id: recipe.id } });
     return {

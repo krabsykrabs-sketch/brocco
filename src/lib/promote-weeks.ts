@@ -33,18 +33,18 @@ function mondayOf(dateStr: string): Date {
  * Called on first visit each week or via cron.
  *
  * Logic:
- * 1. Find outline weeks whose start_date is within the next 7 days
- * 2. Promote them to 'detailed': generate full workout specs via the coach model
- * 3. Find the next 'target' week and promote it to 'outline'
+ * 1. Turn 'target' weeks inside the window (up to two past next week) into 'outline'
+ * 2. Find outline weeks that are this week or next
+ * 3. Promote them to 'detailed': generate full workout specs via the coach model
  * 4. Update actual_km on past weeks
  */
-export async function promoteWeekDetails(userId: string): Promise<{ promoted: number }> {
+export async function promoteWeekDetails(userId: string): Promise<{ promoted: number; failed: number }> {
   const plan = await prisma.plan.findFirst({
     where: { userId, status: "active" },
     select: { id: true, name: true, goal: true },
   });
 
-  if (!plan) return { promoted: 0 };
+  if (!plan) return { promoted: 0, failed: 0 };
 
   // Week boundaries in the USER's timezone — a Monday-00:30-Berlin visit on a
   // UTC server must not compute the previous week's Monday.
@@ -55,6 +55,82 @@ export async function promoteWeekDetails(userId: string): Promise<{ promoted: nu
   const today = todayInTimezone(profileForTz?.timezone || "Europe/Berlin");
   const thisMonday = mondayOf(today);
   const nextMonday = addDaysWall(thisMonday, 7);
+
+  // First bring 'target' weeks into the outline window: this week, next week
+  // and the two after it. This runs BEFORE the promotion below and goes by
+  // date. It used to run afterwards and count outline weeks of any age, so
+  // after a few weeks away two outline weeks from the past counted as "enough
+  // ahead" and the plan never produced another workout.
+  const targetWeeks = await prisma.planWeek.findMany({
+    where: {
+      planId: plan.id,
+      detailLevel: "target",
+      startDate: { gte: thisMonday, lte: addDaysWall(nextMonday, 20) },
+    },
+    orderBy: { weekNumber: "asc" },
+  });
+
+  for (const tw of targetWeeks) {
+    // Create outline workouts (type + approximate distance only)
+    const sessionTypes = (tw.sessionTypes as string[]) || [];
+    const twStart = new Date(tw.startDate);
+
+    // One row per session code: what it is, what sport, whether it is
+    // measured in km. "X" used to become "Cross_training Run 7.1 km".
+    type Wt = "easy" | "long" | "tempo" | "interval" | "race_pace" | "recovery" | "rest" | "cross_training" | "strength" | "yoga" | "race" | "climbing";
+    type At = "run" | "cycle" | "swim" | "hike" | "strength" | "yoga" | "rest" | "other" | "climb";
+    const CODES: Record<string, { wt: Wt; at: At; title: string; km: boolean }> = {
+      E: { wt: "easy", at: "run", title: "Easy Run", km: true },
+      I: { wt: "interval", at: "run", title: "Intervals", km: true },
+      T: { wt: "tempo", at: "run", title: "Tempo Run", km: true },
+      L: { wt: "long", at: "run", title: "Long Run", km: true },
+      V: { wt: "recovery", at: "run", title: "Recovery Run", km: true },
+      P: { wt: "race_pace", at: "run", title: "Race-pace Run", km: true },
+      R: { wt: "rest", at: "rest", title: "Rest", km: false },
+      S: { wt: "strength", at: "strength", title: "S&C session", km: false },
+      Y: { wt: "yoga", at: "yoga", title: "Yoga flow", km: false },
+      X: { wt: "cross_training", at: "other", title: "Cross-training", km: false },
+      B: { wt: "climbing", at: "climb", title: "Bouldering", km: false },
+      C: { wt: "climbing", at: "climb", title: "Climbing session", km: false },
+    };
+    const codes = Array.from({ length: 7 }, (_, d) => sessionTypes[d] || (d === 6 ? "R" : "E"));
+    // Spread the week's km over the RUN days only. Dividing by all seven
+    // codes (rest days included) used to hand a 50 km week ~36 km.
+    const runDays = codes.filter((c) => CODES[c]?.km).length;
+    const kmPerRun = tw.targetKm && runDays > 0 ? Number(tw.targetKm) / runDays : 0;
+
+    const outlineRows = codes.map((code, d) => {
+        const c = CODES[code] || CODES.E;
+        return {
+          planId: plan.id,
+          phaseId: tw.phaseId,
+          weekNumber: tw.weekNumber,
+          date: addDaysWall(twStart, d),
+          title: c.title,
+          workoutType: c.wt,
+          activityType: c.at,
+          detailLevel: "outline" as const,
+          targetDistanceKm: c.km && kmPerRun > 0 ? Math.round(kmPerRun * 10) / 10 : null,
+          status: "planned" as const,
+        };
+    });
+
+    // Claim and fill in ONE transaction. The level used to be flipped
+    // with a plain update and the rows created afterwards: two concurrent
+    // triggers (second tab, cron + visit) both read the week as "target",
+    // both flipped it and both inserted seven workouts — a doubled week.
+    // The conditional updateMany is the claim, exactly like the promotion
+    // lease above: only the request that actually changes target→outline
+    // creates rows, and a crash rolls the flip back with them.
+    await prisma.$transaction(async (tx) => {
+      const claimed = await tx.planWeek.updateMany({
+        where: { id: tw.id, detailLevel: "target" },
+        data: { detailLevel: "outline" },
+      });
+      if (claimed.count === 0) return; // another request refilled this week
+      await tx.plannedWorkout.createMany({ data: outlineRows });
+    });
+  }
 
   // Find outline weeks that should be promoted to detailed
   // (start_date is this week or next week)
@@ -70,9 +146,8 @@ export async function promoteWeekDetails(userId: string): Promise<{ promoted: nu
     include: { phase: { select: { name: true } } },
   });
 
-  // NOT an early return: the target→outline refill and the actualKm
-  // backfill below must run even when there is nothing to promote, or a plan
-  // generated with no outline weeks stalls forever at week 2.
+  // NOT an early return: the actualKm backfill below must run
+  // even when there is nothing to promote.
   const context = outlineWeeks.length > 0 ? await buildCoachContext(userId) : "";
   const todayWall = parseWall(today);
 
@@ -96,6 +171,7 @@ PRIMARY SPORT: ${sport.toUpperCase()}. Volume is SESSIONS and MINUTES, never kil
 LANGUAGE: write every title and description in ${LANGUAGE_FULL[lang]}. Keep workout_type, activity_type and dates exactly as specified in English.`;
 
   let promoted = 0;
+  let failed = 0;
 
   for (const week of outlineWeeks) {
     // Atomic claim BEFORE the slow model call so a concurrent request
@@ -237,6 +313,7 @@ Generate one workout per day (Mon-Sun). Include rest days. Unless the week is a 
 
       promoted++;
     } catch (err) {
+      failed++;
       console.error(`Failed to promote week ${week.weekNumber}:`, err);
       // The week is still "outline" with its workouts intact. Instead of
       // releasing the lease (which had every later trigger pay for the same
@@ -248,82 +325,6 @@ Generate one workout per day (Mon-Sun). Include rest days. Unless the week is a 
           data: { promotionClaimedAt: new Date(Date.now() + FAILURE_BACKOFF_MS - LEASE_STALE_MS) },
         })
         .catch(() => {});
-    }
-  }
-
-  // Promote the next target week(s) to outline (maintain 2 outline weeks ahead)
-  const currentOutlineCount = await prisma.planWeek.count({
-    where: { planId: plan.id, detailLevel: "outline" },
-  });
-
-  const neededOutlines = Math.max(0, 2 - currentOutlineCount);
-  if (neededOutlines > 0) {
-    const targetWeeks = await prisma.planWeek.findMany({
-      where: { planId: plan.id, detailLevel: "target" },
-      orderBy: { weekNumber: "asc" },
-      take: neededOutlines,
-    });
-
-    for (const tw of targetWeeks) {
-      // Create outline workouts (type + approximate distance only)
-      const sessionTypes = (tw.sessionTypes as string[]) || [];
-      const twStart = new Date(tw.startDate);
-
-      // One row per session code: what it is, what sport, whether it is
-      // measured in km. "X" used to become "Cross_training Run 7.1 km".
-      type Wt = "easy" | "long" | "tempo" | "interval" | "race_pace" | "recovery" | "rest" | "cross_training" | "strength" | "yoga" | "race" | "climbing";
-      type At = "run" | "cycle" | "swim" | "hike" | "strength" | "yoga" | "rest" | "other" | "climb";
-      const CODES: Record<string, { wt: Wt; at: At; title: string; km: boolean }> = {
-        E: { wt: "easy", at: "run", title: "Easy Run", km: true },
-        I: { wt: "interval", at: "run", title: "Intervals", km: true },
-        T: { wt: "tempo", at: "run", title: "Tempo Run", km: true },
-        L: { wt: "long", at: "run", title: "Long Run", km: true },
-        V: { wt: "recovery", at: "run", title: "Recovery Run", km: true },
-        P: { wt: "race_pace", at: "run", title: "Race-pace Run", km: true },
-        R: { wt: "rest", at: "rest", title: "Rest", km: false },
-        S: { wt: "strength", at: "strength", title: "S&C session", km: false },
-        Y: { wt: "yoga", at: "yoga", title: "Yoga flow", km: false },
-        X: { wt: "cross_training", at: "other", title: "Cross-training", km: false },
-        B: { wt: "climbing", at: "climb", title: "Bouldering", km: false },
-        C: { wt: "climbing", at: "climb", title: "Climbing session", km: false },
-      };
-      const codes = Array.from({ length: 7 }, (_, d) => sessionTypes[d] || (d === 6 ? "R" : "E"));
-      // Spread the week's km over the RUN days only. Dividing by all seven
-      // codes (rest days included) used to hand a 50 km week ~36 km.
-      const runDays = codes.filter((c) => CODES[c]?.km).length;
-      const kmPerRun = tw.targetKm && runDays > 0 ? Number(tw.targetKm) / runDays : 0;
-
-      const outlineRows = codes.map((code, d) => {
-          const c = CODES[code] || CODES.E;
-          return {
-            planId: plan.id,
-            phaseId: tw.phaseId,
-            weekNumber: tw.weekNumber,
-            date: addDaysWall(twStart, d),
-            title: c.title,
-            workoutType: c.wt,
-            activityType: c.at,
-            detailLevel: "outline" as const,
-            targetDistanceKm: c.km && kmPerRun > 0 ? Math.round(kmPerRun * 10) / 10 : null,
-            status: "planned" as const,
-          };
-      });
-
-      // Claim and fill in ONE transaction. The level used to be flipped
-      // with a plain update and the rows created afterwards: two concurrent
-      // triggers (second tab, cron + visit) both read the week as "target",
-      // both flipped it and both inserted seven workouts — a doubled week.
-      // The conditional updateMany is the claim, exactly like the promotion
-      // lease above: only the request that actually changes target→outline
-      // creates rows, and a crash rolls the flip back with them.
-      await prisma.$transaction(async (tx) => {
-        const claimed = await tx.planWeek.updateMany({
-          where: { id: tw.id, detailLevel: "target" },
-          data: { detailLevel: "outline" },
-        });
-        if (claimed.count === 0) return; // another request refilled this week
-        await tx.plannedWorkout.createMany({ data: outlineRows });
-      });
     }
   }
 
@@ -359,5 +360,5 @@ Generate one workout per day (Mon-Sun). Include rest days. Unless the week is a 
     syncWorkoutsInBackground(userId); // freshly detailed week → watch calendar
   }
 
-  return { promoted };
+  return { promoted, failed };
 }

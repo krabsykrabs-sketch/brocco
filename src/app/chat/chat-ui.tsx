@@ -179,7 +179,7 @@ function SessionSidebar({
         <div className="p-2 border-b-2 border-shade flex-shrink-0">
           <button
             type="button"
-            onClick={() => { router.push(`${basePath}?new=1`); onClose(); }}
+            onClick={() => { router.push(`${basePath}?new=${Date.now()}`); onClose(); }}
             className="btn-brocco w-full text-left px-3 py-2.5 text-sm"
           >
             {t("chat.newConversation")}

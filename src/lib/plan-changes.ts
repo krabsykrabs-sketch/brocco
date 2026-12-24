@@ -244,7 +244,7 @@ const UPDATE_SHAPE =
   UPDATABLE.join(", ") +
   "). A top-level `date` is only read by `add`.";
 
-function fieldsFromValues(
+export function fieldsFromValues(
   v: Record<string, unknown>,
   verb: string
 ): { data: WorkoutWrite; error?: string } {

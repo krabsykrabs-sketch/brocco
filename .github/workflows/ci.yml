@@ -65,6 +65,9 @@ jobs:
       - name: Strava re-import merge fixtures
         run: npx tsx scripts/dev-check-strava-merge.ts
 
+      - name: Event reminder fixtures
+        run: npx tsx scripts/dev-check-reminders.ts
+
       - name: Backend validation / wall-clock fixtures
         run: npx tsx scripts/dev-check-backend-validation.ts
 

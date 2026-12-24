@@ -39,10 +39,10 @@ export function ResolveButtons({ workoutId, compact = false }: { workoutId: stri
 
   // Visual size stays small; .tap-target gives each button a 44px hit box
   // (these get pressed with a sweaty thumb right after a session).
-  const size = compact ? "tap-target px-2 py-0.5 text-[11px]" : "tap-target px-2.5 py-1 text-xs";
+  const size = compact ? "tap-target whitespace-nowrap px-2 py-0.5 text-[11px]" : "tap-target whitespace-nowrap px-2.5 py-1 text-xs";
   return (
     <div
-      className="flex items-center gap-3"
+      className="flex flex-wrap items-center gap-x-3 gap-y-2"
       onClick={(e) => { e.preventDefault(); e.stopPropagation(); }}
     >
       <button onClick={() => resolve("done")} disabled={busy !== null} className={`btn-brocco ${size} disabled:opacity-50`}>

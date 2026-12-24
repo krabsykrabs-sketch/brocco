@@ -1,7 +1,12 @@
+import { Suspense } from "react";
 import { requireFeature } from "@/lib/feature-guard";
-import ChatUI from "@/app/chat/chat-ui";
+import NewChat from "@/app/chat/new-chat";
 
 export default async function KitchenChatPage() {
   await requireFeature("kitchen");
-  return <ChatUI sessionId={null} initialMessages={[]} mode="kitchen" />;
+  return (
+    <Suspense>
+      <NewChat mode="kitchen" />
+    </Suspense>
+  );
 }

@@ -9,11 +9,14 @@ import { resolveFeatures } from "@/lib/features";
 import { ensureFreshStravaData } from "@/lib/strava-fresh";
 import { COACH_MODEL } from "@/lib/models";
 import { rateLimit } from "@/lib/rate-limit";
+import { isUuid } from "@/lib/plan-changes";
 import { userTranslator } from "@/lib/i18n-server";
 import { foldIntoRunningSummary, withDeadline } from "@/lib/conversation-memory";
 import { planWindow, needsFold, messageText, withSummaryHead, type ReplayMessage } from "@/lib/chat-window";
 
 const anthropic = new Anthropic();
+
+const MAX_MESSAGE_CHARS = 20_000;
 
 /**
  * Enqueue that survives a gone client. When the phone locks or the user
@@ -64,10 +67,18 @@ export async function POST(request: NextRequest) {
     });
   }
 
-  const { message, sessionId } = await request.json();
+  const { message, sessionId } = await request.json().catch(() => ({}));
 
-  if (!message || !sessionId) {
+  if (typeof message !== "string" || !message.trim() || !isUuid(sessionId)) {
     return new Response(JSON.stringify({ error: "message and sessionId required" }), {
+      status: 400,
+      headers: { "Content-Type": "application/json" },
+    });
+  }
+
+  // A pasted novel would be paid for again on every later turn.
+  if (message.length > MAX_MESSAGE_CHARS) {
+    return new Response(JSON.stringify({ error: t("api.chat.tooLong") }), {
       status: 400,
       headers: { "Content-Type": "application/json" },
     });

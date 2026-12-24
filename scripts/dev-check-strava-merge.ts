@@ -5,6 +5,7 @@
  *
  * No database, no network. Exits non-zero on any failure.
  */
+import { isSameSession, pickManualTwin } from "../src/lib/strava-merge";
 import {
   isDetailPayload,
   stravaUpdateFor,
@@ -110,6 +111,22 @@ console.log("Which fields a PATCH actually changed");
 console.log("Accumulating edited fields");
 expect("union without duplicates, order kept", mergeEditedFields(["name", "distanceKm"], ["distanceKm", "perceivedEffort"]), ["name", "distanceKm", "perceivedEffort"]);
 expect("null previous", mergeEditedFields(null, ["name"]), ["name"]);
+
+console.log("One session, two recordings");
+{
+  const at = (hhmm: string) => new Date(`2026-11-03T${hhmm}:00.000Z`);
+  const run = (hhmm: string, km: number | null, min: number) => ({ activityType: "Run", startDateLocal: at(hhmm), distanceKm: km, durationMin: min });
+  const strength = (hhmm: string, min: number, activityType = "WeightTraining") => ({ activityType, startDateLocal: at(hhmm), distanceKm: null, durationMin: min });
+  expect("workout timer + watch, 5 min apart", isSameSession(strength("18:00", 40), strength("18:05", 38, "Workout")), true);
+  expect('ticked off with "Done" (noon stamp)', isSameSession(strength("12:00", 45), strength("18:05", 38)), true);
+  expect("another sport", isSameSession(strength("18:00", 40), strength("18:05", 38, "Yoga")), false);
+  expect("morning and evening run stay two", isSameSession(run("07:00", 8, 45), run("18:00", 8, 45)), false);
+  expect("undated 5 km is not the 20 km run", isSameSession(run("12:00", 5, 30), run("08:00", 20, 115)), false);
+  expect("undated 10-minute log is not the 2-hour run", isSameSession(run("12:00", null, 10), run("08:00", 20, 120)), false);
+  expect("trail run logged as run", isSameSession(run("08:00", 10, 60), { ...run("08:10", 10.4, 62), activityType: "TrailRun" }), true);
+  expect("closest start wins", pickManualTwin([strength("17:20", 40), strength("18:00", 40)], strength("18:05", 38))?.startDateLocal.toISOString(), at("18:00").toISOString());
+  expect("nothing to take over", pickManualTwin([], strength("18:05", 38)), null);
+}
 
 if (failures > 0) { console.error(`\n${failures} check(s) failed`); process.exit(1); }
 console.log("\nAll strava-merge checks passed");
