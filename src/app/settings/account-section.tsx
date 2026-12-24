@@ -88,6 +88,7 @@ export function AccountSection() {
                 value={deletePw}
                 onChange={(e) => setDeletePw(e.target.value)}
                 placeholder={t("settings.enterPasswordToConfirm")}
+                aria-label={t("settings.enterPasswordToConfirm")}
                 autoComplete="current-password"
                 className="field border-clay!"
               />

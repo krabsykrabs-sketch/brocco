@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSession } from "@/lib/session";
 import { prisma } from "@/lib/db";
-import { RUN_TYPES, CYCLE_TYPES, SWIM_TYPES, HIKE_TYPES, STRENGTH_TYPES, CLIMB_TYPES } from "@/lib/activity-types";
+import { RUN_TYPES, CYCLE_TYPES, SWIM_TYPES, HIKE_TYPES, STRENGTH_TYPES, CLIMB_TYPES, YOGA_TYPES } from "@/lib/activity-types";
 
 export async function GET(request: NextRequest) {
   try {
@@ -26,6 +26,7 @@ export async function GET(request: NextRequest) {
       Walk: HIKE_TYPES,
       WeightTraining: STRENGTH_TYPES,
       RockClimbing: CLIMB_TYPES,
+      Yoga: YOGA_TYPES,
     };
     const where = {
       userId: session.userId,

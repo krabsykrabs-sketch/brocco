@@ -172,19 +172,19 @@ function RecipeSheet({
         <div className="pb-1">
           {editing || isNewScan ? (
             <div className="space-y-2.5">
-              <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder={t("recipe.title")} className={inputCls} />
+              <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder={t("recipe.title")} aria-label={t("recipe.title")} className={inputCls} />
               <div className="grid grid-cols-2 gap-2">
-                <input type="number" value={servings} onChange={(e) => setServings(e.target.value)} placeholder={t("recipe.servings")} className={inputCls} />
-                <input type="number" value={timeMin} onChange={(e) => setTimeMin(e.target.value)} placeholder={t("recipe.timeMin")} className={inputCls} />
+                <input type="number" value={servings} onChange={(e) => setServings(e.target.value)} placeholder={t("recipe.servings")} aria-label={t("recipe.servings")} className={inputCls} />
+                <input type="number" value={timeMin} onChange={(e) => setTimeMin(e.target.value)} placeholder={t("recipe.timeMin")} aria-label={t("recipe.timeMin")} className={inputCls} />
               </div>
-              <input value={tags} onChange={(e) => setTags(e.target.value)} placeholder={t("recipe.tagsHint")} className={inputCls} />
+              <input value={tags} onChange={(e) => setTags(e.target.value)} placeholder={t("recipe.tagsHint")} aria-label={t("recipe.tagsHint")} className={inputCls} />
               <div>
-                <label className="label-xs block mb-1">{t("recipe.ingredientsPerLine")}</label>
-                <textarea value={ingredients} onChange={(e) => setIngredients(e.target.value)} rows={6} className={inputCls} />
+                <label className="label-xs block mb-1" htmlFor="recipe-ingredients">{t("recipe.ingredientsPerLine")}</label>
+                <textarea id="recipe-ingredients" value={ingredients} onChange={(e) => setIngredients(e.target.value)} rows={6} className={inputCls} />
               </div>
               <div>
-                <label className="label-xs block mb-1">{t("recipe.stepsPerLine")}</label>
-                <textarea value={steps} onChange={(e) => setSteps(e.target.value)} rows={8} className={inputCls} />
+                <label className="label-xs block mb-1" htmlFor="recipe-steps">{t("recipe.stepsPerLine")}</label>
+                <textarea id="recipe-steps" value={steps} onChange={(e) => setSteps(e.target.value)} rows={8} className={inputCls} />
               </div>
               <div className="flex gap-2 pt-1">
                 {isNewScan ? (
@@ -493,7 +493,7 @@ export default function KitchenView() {
           <button
             onClick={() => uploadRef.current?.click()}
             disabled={scanning}
-            className="w-full text-xs font-bold text-moss underline underline-offset-4 decoration-shade py-1 disabled:opacity-60"
+            className="w-full text-xs font-bold text-moss underline underline-offset-4 decoration-shade min-h-11 disabled:opacity-60"
           >
             {t("kitchen.orUpload")}
           </button>

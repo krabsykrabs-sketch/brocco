@@ -228,8 +228,9 @@ export function ProfileSection({ profile }: { profile: ProfileData }) {
       <h2 className="text-lg font-extrabold mb-3">{t("settings.profile")}</h2>
       <div className="sticker p-4 space-y-4">
         <div>
-          <label className="label-xs block mb-1">{t("settings.name")}</label>
+          <label className="label-xs block mb-1" htmlFor="profile-name">{t("settings.name")}</label>
           <input
+            id="profile-name"
             value={form.name}
             onChange={(e) => setField("name", e.target.value)}
             autoComplete="name"
@@ -241,12 +242,13 @@ export function ProfileSection({ profile }: { profile: ProfileData }) {
         <EmailField email={profile.email} />
         <div>
           <label className="label-xs block mb-1">{t("settings.timezone")}</label>
-          <TimezonePicker value={form.timezone} onChange={(tz) => setField("timezone", tz)} invalid={!!errors.timezone} />
+          <TimezonePicker label={t("settings.timezone")} value={form.timezone} onChange={(tz) => setField("timezone", tz)} invalid={!!errors.timezone} />
           <FieldError text={errors.timezone} />
         </div>
         <div>
-          <label className="label-xs block mb-1">{t("settings.language")}</label>
+          <label className="label-xs block mb-1" htmlFor="profile-language">{t("settings.language")}</label>
           <select
+            id="profile-language"
             value={profile.language || lang}
             onChange={(e) => handleLanguageChange(e.target.value as Lang)}
             disabled={savingLang}
@@ -262,8 +264,9 @@ export function ProfileSection({ profile }: { profile: ProfileData }) {
           <p className="text-xs text-moss font-semibold mt-1">{t("settings.languageHint")}</p>
         </div>
         <div>
-          <label className="label-xs block mb-1">{t("settings.primarySport")}</label>
+          <label className="label-xs block mb-1" htmlFor="profile-primary-sport">{t("settings.primarySport")}</label>
           <select
+            id="profile-primary-sport"
             value={PRIMARY_SPORTS.includes(profile.primarySport || "") ? profile.primarySport || "" : profile.primarySport ? "__custom" : ""}
             onChange={(e) => { if (e.target.value !== "__custom") handlePrimarySportChange(e.target.value); }}
             className="field"
@@ -279,8 +282,9 @@ export function ProfileSection({ profile }: { profile: ProfileData }) {
         </div>
         <div className="grid grid-cols-2 gap-3">
           <div>
-            <label className="label-xs block mb-1">{t("settings.goalRace")}</label>
+            <label className="label-xs block mb-1" htmlFor="profile-goal-race">{t("settings.goalRace")}</label>
             <input
+              id="profile-goal-race"
               value={form.goalRace}
               onChange={(e) => setField("goalRace", e.target.value)}
               placeholder={t("settings.goalRacePlaceholder")}
@@ -290,8 +294,9 @@ export function ProfileSection({ profile }: { profile: ProfileData }) {
             <FieldError text={errors.goalRace} />
           </div>
           <div>
-            <label className="label-xs block mb-1">{t("settings.goalTime")}</label>
+            <label className="label-xs block mb-1" htmlFor="profile-goal-time">{t("settings.goalTime")}</label>
             <input
+              id="profile-goal-time"
               value={form.goalTime}
               onChange={(e) => setField("goalTime", e.target.value)}
               placeholder={t("settings.goalTimePlaceholder")}
@@ -302,8 +307,9 @@ export function ProfileSection({ profile }: { profile: ProfileData }) {
           </div>
         </div>
         <div>
-          <label className="label-xs block mb-1">{t("settings.raceDate")}</label>
+          <label className="label-xs block mb-1" htmlFor="profile-race-date">{t("settings.raceDate")}</label>
           <input
+            id="profile-race-date"
             type="date"
             value={form.goalDate}
             onChange={(e) => setField("goalDate", e.target.value)}
@@ -313,8 +319,9 @@ export function ProfileSection({ profile }: { profile: ProfileData }) {
           <FieldError text={errors.goalDate} />
         </div>
         <div>
-          <label className="label-xs block mb-1">{t("settings.maxHr")} {t("settings.maxHrUnit")}</label>
+          <label className="label-xs block mb-1" htmlFor="profile-max-hr">{t("settings.maxHr")} {t("settings.maxHrUnit")}</label>
           <input
+            id="profile-max-hr"
             type="number"
             inputMode="numeric"
             min={100}

@@ -17,7 +17,7 @@ import { LoadError, StaleStrip } from "@/app/components/load-state";
 import { Sheet } from "@/app/components/sheet";
 import { isCompatibleType, isRunning } from "@/lib/activity-types";
 import { isAutoDetectable } from "@/lib/plan-progress";
-import { ResolveButtons } from "@/app/resolve-buttons";
+import { ResolveButtons, SkippedNote } from "@/app/resolve-buttons";
 import { emitToast } from "@/lib/toast";
 import { SessionContent, SessionNotBuiltYet, useLinkedSession } from "./session-content";
 
@@ -666,7 +666,7 @@ function WorkoutDetailCard({
         )
       ) : state === "skipped" ? (
         <div className="bg-ghost border-t-2 border-ink px-3 py-2">
-          <p className="text-sm font-bold text-moss">{t("confirm.skipped")}</p>
+          <SkippedNote workoutId={workout.workoutId} />
         </div>
       ) : state === "missed" ? (
         <div className="bg-clay-soft border-t-2 border-ink px-3 py-2">
@@ -801,6 +801,7 @@ function EventFormModal({
   const [form, setForm] = useState(initial);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const dirty = (Object.keys(initial) as (keyof EventFormData)[]).some((k) => form[k] !== initial[k]);
   const set = (patch: Partial<EventFormData>) => setForm((f) => ({ ...f, ...patch }));
 
   async function handleSave() {
@@ -852,6 +853,7 @@ function EventFormModal({
       title={form.id ? t("event.edit") : t("calendar.newEvent")}
       onClose={onClose}
       busy={saving}
+      dirty={dirty}
       footer={
         <>
           {error && <p role="alert" className="text-xs text-clay font-bold mb-2">{error}</p>}
@@ -870,7 +872,7 @@ function EventFormModal({
         <input value={form.title} onChange={(e) => set({ title: e.target.value })} placeholder={t("event.title")} aria-label={t("event.title")} className={inputCls} />
 
         <div className="flex gap-2">
-          <input type="date" value={form.date} onChange={(e) => set({ date: e.target.value })} className={inputCls} />
+          <input type="date" value={form.date} onChange={(e) => set({ date: e.target.value })} aria-label={t("event.dateLabel")} className={inputCls} />
           <label className="flex items-center gap-1.5 text-xs text-ink font-bold flex-shrink-0 px-1 min-h-11">
             <input type="checkbox" checked={form.allDay} onChange={(e) => set({ allDay: e.target.checked })} className="accent-brocco" />
             {t("event.allDay")}
@@ -879,9 +881,9 @@ function EventFormModal({
 
         {!form.allDay && (
           <div className="flex gap-2 items-center">
-            <input type="time" value={form.time} onChange={(e) => set({ time: e.target.value })} className={inputCls} />
+            <input type="time" value={form.time} onChange={(e) => set({ time: e.target.value })} aria-label={t("event.startTimeLabel")} className={inputCls} />
             <span className="text-moss text-xs font-bold">{t("event.to")}</span>
-            <input type="time" value={form.endTime} onChange={(e) => set({ endTime: e.target.value })} className={inputCls} />
+            <input type="time" value={form.endTime} onChange={(e) => set({ endTime: e.target.value })} aria-label={t("event.endTimeLabel")} className={inputCls} />
           </div>
         )}
 
@@ -894,6 +896,7 @@ function EventFormModal({
             onChange={(e) => set({ endDate: e.target.value })}
             className={inputCls}
             title={t("event.endsOnHint")}
+            aria-label={t("event.endsOn")}
           />
           {form.endDate && form.endDate !== form.date && (
             <button type="button" onClick={() => set({ endDate: "" })} className="tap-target text-xs text-moss font-bold hover:text-ink flex-shrink-0">{t("event.clear")}</button>
@@ -917,11 +920,11 @@ function EventFormModal({
           ))}
         </div>
 
-        <input value={form.location} onChange={(e) => set({ location: e.target.value })} placeholder={t("event.location")} className={inputCls} />
-        <textarea value={form.notes} onChange={(e) => set({ notes: e.target.value })} placeholder={t("event.notes")} rows={2} className={inputCls} />
+        <input value={form.location} onChange={(e) => set({ location: e.target.value })} placeholder={t("event.location")} aria-label={t("event.location")} className={inputCls} />
+        <textarea value={form.notes} onChange={(e) => set({ notes: e.target.value })} placeholder={t("event.notes")} aria-label={t("event.notes")} rows={2} className={inputCls} />
 
         <div className="flex gap-2 items-center">
-          <select value={form.recurrence} onChange={(e) => set({ recurrence: e.target.value })} className={inputCls}>
+          <select value={form.recurrence} onChange={(e) => set({ recurrence: e.target.value })} aria-label={t("event.repeatLabel")} className={inputCls}>
             <option value="none">{t("event.noRepeat")}</option>
             <option value="daily">{t("event.daily")}</option>
             <option value="weekly">{t("event.weekly")}</option>
@@ -931,12 +934,12 @@ function EventFormModal({
           {form.recurrence !== "none" && (
             <input
               type="date" value={form.recurrenceUntil} onChange={(e) => set({ recurrenceUntil: e.target.value })}
-              className={inputCls} title={t("event.repeatUntil")}
+              className={inputCls} title={t("event.repeatUntil")} aria-label={t("event.repeatUntil")}
             />
           )}
         </div>
 
-        <select value={form.reminderMinutes} onChange={(e) => set({ reminderMinutes: e.target.value })} className={inputCls}>
+        <select value={form.reminderMinutes} onChange={(e) => set({ reminderMinutes: e.target.value })} aria-label={t("event.reminderLabel")} className={inputCls}>
           <option value="">{t("event.noReminder")}</option>
           <option value="0">{t("event.atStart")}</option>
           <option value="15">{t("event.min15Before")}</option>
@@ -1234,6 +1237,8 @@ function DaySection({
 /** What GET /api/events?from=&to= answers with. */
 interface RangeData {
   events?: EventOccurrence[]; workouts?: WorkoutItem[]; activities?: ActivityItem[]; stravaConnected?: boolean;
+  /** Monday → the plan's km goal for that week (weeks without one are absent). */
+  weekTargets?: Record<string, number>;
 }
 const NO_EVENTS: EventOccurrence[] = [];
 const NO_WORKOUTS: WorkoutItem[] = [];
@@ -1415,6 +1420,9 @@ export default function CalendarView() {
         plannedSessions += sessions.length;
         doneSessions += sessions.filter((r) => r.state === "done").length;
       }
+      // The plan's own goal for the week, as Today and Plan show it. Adding up
+      // the sessions gives a different number whenever a run has no distance.
+      plannedKm = range.data?.weekTargets?.[start] ?? plannedKm;
       return (
         <div>
           {(plannedKm > 0 || runKm > 0 || plannedSessions > 0) && (

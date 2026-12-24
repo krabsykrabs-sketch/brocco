@@ -3,7 +3,6 @@ import { Nunito, Geist_Mono } from "next/font/google";
 import "./globals.css";
 import { AppFooter } from "./app-footer";
 import { BottomTabBar } from "./bottom-tabs";
-import { PWAInstallBanner } from "./pwa-banner";
 import { ResumeWorkoutPill } from "./resume-workout-pill";
 import { StravaAutoSync } from "./strava-auto-sync";
 import { WorkoutLogSync } from "./workout-log-sync";
@@ -108,7 +107,6 @@ export default async function RootLayout({
           <WorkoutLogSync />
           <ReminderWatcher />
           <ToastHost />
-          <PWAInstallBanner />
         </FeaturesProvider>
         <ServiceWorkerRegister />
       </body>

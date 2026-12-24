@@ -3,7 +3,7 @@
 import { Suspense } from "react";
 import { useSearchParams } from "next/navigation";
 import { InstallInstructions } from "@/app/pwa-banner";
-import { DesktopNavLinks } from "@/app/nav";
+import { PageHeader } from "@/app/nav";
 import { useT } from "@/app/features-provider";
 import { resolveFeatures } from "@/lib/features";
 import { useApi } from "@/lib/use-api";
@@ -94,20 +94,9 @@ function SettingsContent() {
 export default function SettingsPage() {
   const t = useT();
   return (
-    <main className="min-h-screen max-w-lg mx-auto px-4 py-6 pb-24">
-      <div className="safe-top sticky top-0 z-30 bg-cream/95 backdrop-blur-sm -mx-4 px-4 mb-6 border-b-2 border-ink/10">
-        {/* Mobile: minimal */}
-        <div className="md:hidden flex items-center gap-2 pb-2">
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img src="/icons/icon-64.png" alt="Brocco" className="w-6 h-6 rounded-full border-2 border-ink" />
-          <span className="font-extrabold text-sm text-ink">{t("settings.title")}</span>
-        </div>
-        {/* Desktop: full */}
-        <div className="hidden md:flex items-center justify-between py-3">
-          <h1 className="text-2xl font-extrabold">{t("settings.title")}</h1>
-          <DesktopNavLinks />
-        </div>
-      </div>
+    <main className="min-h-screen max-w-lg mx-auto px-4 pb-24">
+      <PageHeader title={t("settings.title")} />
+      <div className="h-4" />
 
       <Suspense fallback={<div className="text-moss text-center py-12 font-semibold">{t("common.loading")}</div>}>
         <SettingsContent />

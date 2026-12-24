@@ -41,30 +41,39 @@ export function PasswordSection() {
     <section>
       <h2 className="text-lg font-extrabold mb-3">{t("settings.changePassword")}</h2>
       <div className="sticker p-4 space-y-3">
-        <input
-          type="password"
-          value={currentPw}
-          onChange={(e) => setCurrentPw(e.target.value)}
-          placeholder={t("settings.currentPassword")}
-          autoComplete="current-password"
-          className="field"
-        />
-        <input
-          type="password"
-          value={newPw}
-          onChange={(e) => setNewPw(e.target.value)}
-          placeholder={t("settings.newPasswordPlaceholder")}
-          autoComplete="new-password"
-          className="field"
-        />
-        <input
-          type="password"
-          value={confirmPw}
-          onChange={(e) => setConfirmPw(e.target.value)}
-          placeholder={t("settings.confirmNewPassword")}
-          autoComplete="new-password"
-          className="field"
-        />
+        <div>
+          <label className="label-xs block mb-1" htmlFor="pw-current">{t("settings.currentPassword")}</label>
+          <input
+            id="pw-current"
+            type="password"
+            value={currentPw}
+            onChange={(e) => setCurrentPw(e.target.value)}
+            autoComplete="current-password"
+            className="field"
+          />
+        </div>
+        <div>
+          <label className="label-xs block mb-1" htmlFor="pw-new">{t("settings.newPasswordPlaceholder")}</label>
+          <input
+            id="pw-new"
+            type="password"
+            value={newPw}
+            onChange={(e) => setNewPw(e.target.value)}
+            autoComplete="new-password"
+            className="field"
+          />
+        </div>
+        <div>
+          <label className="label-xs block mb-1" htmlFor="pw-confirm">{t("settings.confirmNewPassword")}</label>
+          <input
+            id="pw-confirm"
+            type="password"
+            value={confirmPw}
+            onChange={(e) => setConfirmPw(e.target.value)}
+            autoComplete="new-password"
+            className="field"
+          />
+        </div>
         <div className="flex items-center gap-3">
           <button
             onClick={handlePasswordChange}

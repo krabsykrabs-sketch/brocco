@@ -12,6 +12,9 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 
 import { isRunning } from "@/lib/activity-types";
+import { getWorkoutTypeColor } from "@/lib/categories";
+import { workoutTypeLabel } from "@/lib/format";
+import { workoutOutcome } from "@/lib/plan-progress";
 import { PageHeader } from "@/app/nav";
 import { useWeeklyGoals, WeeklyGoalsTracker } from "@/app/weekly-goals-tracker";
 
@@ -75,9 +78,24 @@ interface WeekSummary {
  * roll-up is only refreshed on sync, and the current week's number is the
  * headline on this page — it has to be right the moment a run lands.
  */
-function summariseWeek(week: PlanWeekData, workouts: Workout[], byDate: Record<string, DayActivity[]>): WeekSummary {
+function summariseWeek(week: PlanWeekData, workouts: Workout[], byDate: Record<string, DayActivity[]>, isCurrent = false): WeekSummary {
   const dates = weekDates(week.startDate);
   const days = dates.map((d) => byDate[d] || []);
+  const planned = workouts.filter((w) => w.workoutType !== "rest");
+  // The running week counts like Today and the calendar do: sessions that are
+  // actually planned, ticked off by a matching activity or by hand.
+  if (isCurrent && planned.length > 0) {
+    const used = new Set<DayActivity>();
+    const byDay = new Map(Object.entries(byDate));
+    const done = planned.filter((w) => {
+      const { outcome } = workoutOutcome(
+        { dateStr: w.date.split("T")[0], activityType: w.activityType, workoutType: w.workoutType, status: w.status },
+        byDay, today(), used,
+      );
+      return outcome === "done";
+    }).length;
+    return { ...summariseWeek(week, workouts, byDate), targetSessions: planned.length, sessions: done };
+  }
   return {
     targetKm: week.targetKm ?? workouts.reduce((s, w) => s + (w.targetDistanceKm || 0), 0),
     targetSessions: week.targetSessions ?? workouts.filter((w) => w.workoutType !== "rest").length,
@@ -349,7 +367,7 @@ function BlockCard({
               <button
                 type="button"
                 onClick={() => expandable && setOpenPhaseId(open ? null : phase.id)}
-                className={`flex items-center gap-2.5 w-full ${expandable ? "" : "cursor-default"}`}
+                className={`flex items-center gap-2.5 w-full min-h-9 ${expandable ? "" : "cursor-default"}`}
               >
                 <span className={`text-xs font-bold w-24 flex-shrink-0 flex items-center gap-1 ${isCurrent ? "text-ink" : "text-moss"}`}>
                   <span className="truncate">{phase.name}</span>
@@ -385,6 +403,29 @@ function BlockCard({
   );
 }
 
+/** Plan week codes → session types; the model writes letters, older plans whole words. */
+const SESSION_CODE_TYPES: Record<string, string> = {
+  E: "easy", I: "interval", T: "tempo", L: "long", V: "recovery", P: "race_pace", R: "rest",
+  S: "strength", Y: "yoga", X: "cross_training", B: "climbing", C: "climbing",
+};
+
+/** The week's mix at a glance, in the colours the calendar uses. The codes themselves are for the coach, not for people. */
+function SessionDots({ codes }: { codes: string[] }) {
+  const t = useT();
+  const types = codes
+    .map((c) => SESSION_CODE_TYPES[c.trim().toUpperCase()] ?? c.trim().toLowerCase().replace(/[\s-]+/g, "_"))
+    .filter((c) => c && c !== "rest");
+  const label = types.map((type) => workoutTypeLabel(type, t)).join(", ");
+  return (
+    <span className="flex flex-1 min-w-0 items-center gap-1 overflow-hidden" title={label}>
+      {types.map((type, i) => (
+        <span key={i} aria-hidden="true" className="w-2 h-2 flex-shrink-0 rounded-full border border-ink/60" style={{ backgroundColor: getWorkoutTypeColor(type) }} />
+      ))}
+      {label && <span className="sr-only">{label}</span>}
+    </span>
+  );
+}
+
 /**
  * Every week of the block with its actual numbers — the km that BlockCard's
  * bars only show as relative heights (their exact values otherwise live in a
@@ -415,16 +456,14 @@ function WeekListCard({
               {startsPhase && <p className="label-xs text-sage! mt-2.5 mb-1">{w.phaseName}</p>}
               <Link
                 href={`/calendar?view=week&date=${w.startDate.split("T")[0]}`}
-                className={`block rounded-lg px-2 py-1.5 -mx-2 ${isCurrent ? "bg-sprout border-2 border-ink" : "hover:bg-ghost"}`}
+                className={`flex min-h-11 flex-col justify-center rounded-lg px-2 py-1.5 -mx-2 ${isCurrent ? "bg-sprout border-2 border-ink" : "hover:bg-ghost"}`}
               >
                 <span className="flex items-center gap-2">
                   <span className={`text-xs font-extrabold w-9 flex-shrink-0 tabular-nums ${isCurrent ? "text-ink" : "text-moss"}`}>
                     {t("plan.weekAbbr")}{w.weekNumber}
                   </span>
                   <span className="text-[10px] text-sage font-bold w-14 flex-shrink-0">{formatDay(w.startDate, lang)}</span>
-                  <span className="text-[10px] text-sage font-semibold flex-1 truncate tracking-[0.2em] uppercase">
-                    {(w.sessionTypes || []).join(" ")}
-                  </span>
+                  <SessionDots codes={w.sessionTypes || []} />
                   <span className="text-xs font-bold tabular-nums flex-shrink-0">
                     {isPast || isCurrent ? (
                       isSessionsBased(s) ? (
@@ -455,7 +494,7 @@ function WeekListCard({
                   </span>
                 </span>
                 {w.notes && !isCurrent && (
-                  <span className="block text-[10px] text-moss font-semibold truncate mt-0.5 pl-11">{w.notes}</span>
+                  <span className="block text-[10px] text-moss font-semibold mt-0.5 pl-11">{w.notes}</span>
                 )}
               </Link>
             </div>
@@ -598,7 +637,7 @@ function PlanPageContent() {
   const currentWeekNum = currentWeekIdx >= 0 ? weekList[currentWeekIdx].weekNumber : undefined;
 
   const activities = plan.activitiesByDate || {};
-  const summaries = weekList.map((w) => summariseWeek(w, workoutsByWeek.get(w.weekNumber) || [], activities));
+  const summaries = weekList.map((w, i) => summariseWeek(w, workoutsByWeek.get(w.weekNumber) || [], activities, i === currentWeekIdx));
 
   const currentPhase = currentWeekNum !== undefined
     ? plan.phases.find((p) => currentWeekNum >= p.startWeek && currentWeekNum <= p.endWeek)

@@ -57,6 +57,7 @@ export function EmailField({ email }: { email: string }) {
             value={newEmail}
             onChange={(e) => setNewEmail(e.target.value)}
             placeholder={t("settings.newEmailPlaceholder")}
+            aria-label={t("settings.newEmailPlaceholder")}
             autoComplete="email"
             autoFocus
             className="field"
@@ -66,6 +67,7 @@ export function EmailField({ email }: { email: string }) {
             value={emailPw}
             onChange={(e) => setEmailPw(e.target.value)}
             placeholder={t("settings.currentPasswordConfirm")}
+            aria-label={t("settings.currentPasswordConfirm")}
             autoComplete="current-password"
             className="field"
           />

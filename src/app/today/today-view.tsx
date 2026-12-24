@@ -15,7 +15,8 @@ import { LoadError, StaleStrip } from "@/app/components/load-state";
 import { useFeatures } from "../features-provider";
 import { anyLifeFeature } from "@/lib/features";
 import { isCompatibleType } from "@/lib/activity-types";
-import { ResolveButtons } from "@/app/resolve-buttons";
+import { InstallCard } from "@/app/pwa-banner";
+import { ResolveButtons, SkippedNote } from "@/app/resolve-buttons";
 import OnboardingSheet from "@/app/onboarding-sheet";
 
 // --- Types (mirror /api/today) ---
@@ -157,7 +158,7 @@ function WorkoutRow({ workout, matched }: { workout: WorkoutItem; matched: Activ
       ) : (
         <div className="px-3.5 py-2.5 bg-ghost min-w-0 flex flex-col justify-center">
           {skipped ? (
-            <p className="text-sm font-bold text-moss">{t("confirm.skipped")}</p>
+            <SkippedNote workoutId={workout.workoutId} />
           ) : isStrength ? (
             <span className="btn-brocco self-start px-3 py-1.5 text-xs">{t("common.start")} ▶</span>
           ) : (
@@ -264,7 +265,7 @@ function BriefingCard({ briefing, loading }: { briefing: string | null; loading:
               {text}
             </p>
             {isLong && (
-              <button onClick={() => setExpanded((e) => !e)} className="text-xs text-leaf font-bold mt-0.5">
+              <button onClick={() => setExpanded((e) => !e)} className="tap-target text-xs text-leaf font-bold mt-0.5">
                 {expanded ? t("today.less") : t("today.more")}
               </button>
             )}
@@ -546,6 +547,9 @@ export default function TodayView() {
         <WeekCard data={data} />
         <WeeklyGoalsTracker goals={goals} />
       </section>
+
+      {/* Not on top of the first-run sheet */}
+      {data.onboardingCompleted !== false && <InstallCard />}
 
       {/* Ask Brocco */}
       <section>

@@ -5,7 +5,7 @@ import { fmtDate, SPEECH_LOCALE, type Lang } from "@/lib/i18n";
 
 import { useState, useEffect, useRef, useCallback, useSyncExternalStore } from "react";
 import { useRouter } from "next/navigation";
-import { DesktopNavLinks } from "@/app/nav";
+import { DesktopNavLinks, HEADER_WIDE } from "@/app/nav";
 import { LoadError } from "@/app/components/load-state";
 import { ChatMarkdown } from "./markdown";
 import { useLiveSpeech } from "@/lib/live-speech";
@@ -647,7 +647,7 @@ export default function ChatUI({
       className="relative flex flex-col h-[calc(100vh-3.5rem)] max-md:supports-[height:100dvh]:h-[calc(100dvh-3.5rem)] md:h-screen max-w-2xl mx-auto"
     >
       {/* Header */}
-      <header className="safe-top flex items-center justify-between px-4 pb-2 border-b-2 border-ink/10 flex-shrink-0 bg-cream/95 backdrop-blur-sm">
+      <header className={`safe-top flex items-center justify-between gap-4 px-4 pb-2 ${HEADER_WIDE} border-b-2 border-ink/10 flex-shrink-0 bg-cream/95 backdrop-blur-sm`}>
         <div className="flex items-center gap-3">
           <button
             type="button"

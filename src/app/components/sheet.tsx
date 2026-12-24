@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useId, useRef } from "react";
+import { useEffect, useId, useRef, useState } from "react";
+import { isTopSheet, useSheetHistory } from "@/lib/sheet-history";
 import { useT } from "@/app/features-provider";
 
 /**
@@ -9,7 +10,8 @@ import { useT } from "@/app/features-provider";
  *
  * The shell owns the parts each hand-rolled copy used to get slightly wrong:
  *  - role="dialog" + aria-modal + a label taken from `title`
- *  - Escape and a backdrop tap close it (unless `busy`)
+ *  - Escape, the back gesture and a backdrop tap close it (unless `busy`)
+ *  - with `dirty` set, closing asks before throwing typed input away
  *  - focus moves into the sheet, Tab cycles inside it, and focus returns to
  *    whatever opened it on close
  *  - the page behind stops scrolling while it is open
@@ -36,6 +38,7 @@ export function Sheet({
   hideHeader = false,
   dismissible = true,
   titleSize = "sm",
+  dirty = false,
 }: {
   title: string;
   onClose: () => void;
@@ -53,6 +56,8 @@ export function Sheet({
   dismissible?: boolean;
   /** "lg" when the title is the content's headline (a recipe name) rather than a label. */
   titleSize?: "sm" | "lg";
+  /** There is unsaved input: closing any way but the caller's own buttons asks first. */
+  dirty?: boolean;
 }) {
   const t = useT();
   const titleId = useId();
@@ -60,9 +65,20 @@ export function Sheet({
   // Latest props for the listeners below, without re-binding them (which
   // would also re-run the focus logic) every time the parent re-renders.
   const locked = busy || !dismissible;
-  const live = useRef({ onClose, busy: locked });
+  const [asking, setAsking] = useState(false);
+  const askFirst = dirty && !asking;
+  function requestClose() {
+    if (askFirst) setAsking(true);
+    else onClose();
+  }
+  const sheetId = useSheetHistory(() => {
+    if (locked) return false;
+    requestClose();
+    return !askFirst;
+  });
+  const live = useRef({ requestClose, busy: locked });
   useEffect(() => {
-    live.current = { onClose, busy: locked };
+    live.current = { requestClose, busy: locked };
   });
 
   useEffect(() => {
@@ -73,10 +89,11 @@ export function Sheet({
     panel?.focus({ preventScroll: true });
 
     function onKey(e: KeyboardEvent) {
+      if (!isTopSheet(sheetId)) return;
       if (e.key === "Escape") {
         if (!live.current.busy) {
           e.stopPropagation();
-          live.current.onClose();
+          live.current.requestClose();
         }
         return;
       }
@@ -114,11 +131,11 @@ export function Sheet({
       if (openCount === 0) document.body.style.overflow = prevOverflow;
       if (opener && document.contains(opener)) opener.focus({ preventScroll: true });
     };
-  }, []);
+  }, [sheetId]);
 
   return (
     <div className="fixed inset-0 z-[80] flex items-end md:items-center justify-center">
-      <div className="absolute inset-0 bg-ink/40" onClick={locked ? undefined : onClose} aria-hidden="true" />
+      <div className="absolute inset-0 bg-ink/40" onClick={locked ? undefined : requestClose} aria-hidden="true" />
       <div
         ref={panelRef}
         role={alert ? "alertdialog" : "dialog"}
@@ -133,7 +150,7 @@ export function Sheet({
             <h2 id={titleId} className={`font-extrabold text-ink min-w-0 ${titleSize === "lg" ? "text-lg leading-snug" : "text-sm truncate"}`}>{title}</h2>
             {dismissible && <button
               type="button"
-              onClick={onClose}
+              onClick={requestClose}
               disabled={busy}
               aria-label={t("common.close")}
               className="tap-target text-moss hover:text-ink text-xl leading-none flex-shrink-0 disabled:opacity-40"
@@ -145,7 +162,17 @@ export function Sheet({
         <div className={`px-4 overflow-y-auto overscroll-contain ${hideHeader ? "pt-4" : ""} ${footer ? "pb-3" : "safe-bottom"}`}>
           {children}
         </div>
-        {footer && <div className="px-4 pt-2 flex-shrink-0 safe-bottom border-t-2 border-ink/10">{footer}</div>}
+        {asking ? (
+          <div role="alert" className="px-4 pt-2 flex-shrink-0 safe-bottom border-t-2 border-ink/10">
+            <p className="text-sm text-ink font-bold mb-2">{t("sheet.discardQuestion")}</p>
+            <div className="flex gap-2">
+              <button type="button" onClick={() => setAsking(false)} className="btn-brocco flex-1 py-2.5 text-sm">{t("sheet.keepEditing")}</button>
+              <button type="button" onClick={onClose} className="btn-danger flex-1 py-2.5 text-sm">{t("sheet.discard")}</button>
+            </div>
+          </div>
+        ) : footer ? (
+          <div className="px-4 pt-2 flex-shrink-0 safe-bottom border-t-2 border-ink/10">{footer}</div>
+        ) : null}
       </div>
     </div>
   );

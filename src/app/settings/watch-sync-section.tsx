@@ -205,6 +205,7 @@ export function WatchSyncSection({ profile }: { profile: ProfileData }) {
               value={athleteId}
               onChange={(e) => setAthleteId(e.target.value)}
               placeholder={t("settings.athleteIdPlaceholder")}
+              aria-label={t("settings.athleteIdPlaceholder")}
               autoComplete="off"
               className={inputCls}
             />
@@ -212,6 +213,7 @@ export function WatchSyncSection({ profile }: { profile: ProfileData }) {
               value={apiKey}
               onChange={(e) => setApiKey(e.target.value)}
               placeholder={t("settings.apiKeyPlaceholder")}
+              aria-label={t("settings.apiKeyPlaceholder")}
               type="password"
               autoComplete="off"
               className={inputCls}

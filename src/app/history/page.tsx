@@ -2,12 +2,14 @@
 
 import { useState } from "react";
 import Link from "next/link";
-import { DesktopNavLinks } from "@/app/nav";
+import { PageHeader } from "@/app/nav";
 import { useT, useFmt } from "@/app/features-provider";
 import { useApi } from "@/lib/use-api";
 import { LoadError, StaleStrip } from "@/app/components/load-state";
 import { formatDuration, formatClock as fmtSecs, activityTypeLabel } from "@/lib/format";
 import { ZONE_COLORS, KIND_COLORS } from "@/lib/chart-colors";
+import { RUN_TYPES, CYCLE_TYPES, CLIMB_TYPES, STRENGTH_TYPES } from "@/lib/activity-types";
+import { localToday } from "@/lib/local-date";
 
 interface Activity {
   id: string;
@@ -26,68 +28,73 @@ interface Activity {
   startDateLocal: string;
 }
 
-function ActivityCard({ activity }: { activity: Activity }) {
+const KIND_OF: [string[], keyof typeof KIND_COLORS][] = [
+  [RUN_TYPES, "run"], [CYCLE_TYPES, "ride"], [CLIMB_TYPES, "climb"], [STRENGTH_TYPES, "strength"],
+];
+const kindColor = (type: string) => KIND_COLORS[KIND_OF.find(([types]) => types.includes(type))?.[1] ?? "other"];
+
+/** Monday of the week a wall-clock timestamp falls in, yyyy-MM-dd. */
+function weekOf(iso: string): string {
+  const d = new Date(`${iso.slice(0, 10)}T00:00:00.000Z`);
+  d.setUTCDate(d.getUTCDate() - ((d.getUTCDay() + 6) % 7));
+  return d.toISOString().slice(0, 10);
+}
+
+/** One activity in two lines; everything else is one tap away. */
+function ActivityRow({ activity }: { activity: Activity }) {
   const t = useT();
   const fmt = useFmt();
   // startDateLocal is the athlete's wall clock stored in a UTC field — read it
   // back verbatim, or an evening session slips onto the next day east of UTC.
-  const formatDate = (iso: string) => fmt.wallDate(iso, { weekday: "short", day: "numeric", month: "short" });
+  const day = fmt.wallDate(activity.startDateLocal, { weekday: "short", day: "numeric", month: "short" });
+  const duration = formatDuration(parseFloat(activity.durationMin), t);
+  const details = [
+    activity.distanceKm ? duration : null,
+    activity.avgPacePerKm,
+    // Heart rate only where there is no pace: three numbers squeeze the name out.
+    activity.avgHeartRate && !activity.avgPacePerKm ? `${activity.avgHeartRate} ${t("history.bpm")}` : null,
+  ].filter(Boolean).join(" · ");
   return (
-    <Link href={`/activity/${activity.id}`} className="sticker sticker-press block p-4">
-      <div className="flex items-start justify-between mb-2">
-        <div>
-          <h3 className="font-bold text-ink">{activity.name}</h3>
-          <p className="text-sm text-moss font-semibold">
-            {formatDate(activity.startDateLocal)} &middot; {activityTypeLabel(activity.activityType, t)}
-            {activity.source === "manual" && (
-              <span className="ml-1 text-xs text-sage">{t("history.manual")}</span>
-            )}
-          </p>
-        </div>
-        {activity.stravaId && (
-          <span className="text-xs text-strava font-bold flex-shrink-0">
-            Strava
-          </span>
-        )}
+    <Link href={`/activity/${activity.id}`} className="flex items-center gap-3 px-3.5 py-2.5 min-h-14 hover:bg-ghost">
+      <span aria-hidden="true" className="w-2.5 h-2.5 rounded-full border border-ink/60 flex-shrink-0" style={{ backgroundColor: kindColor(activity.activityType) }} />
+      <div className="flex-1 min-w-0">
+        <h3 className="text-sm font-bold text-ink truncate">{activity.name}</h3>
+        <p className="text-xs text-moss font-semibold truncate">{day} · {activityTypeLabel(activity.activityType, t)}</p>
       </div>
-
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mt-3">
-        {activity.distanceKm && (
-          <div>
-            <p className="label-xs">{t("history.distance")}</p>
-            <p className="text-sm font-bold text-ink">
-              {fmt.number(parseFloat(activity.distanceKm), 1)} {t("common.km")}
-            </p>
-          </div>
-        )}
-        <div>
-          <p className="label-xs">{t("history.duration")}</p>
-          <p className="text-sm font-bold text-ink">
-            {formatDuration(parseFloat(activity.durationMin), t)}
-          </p>
-        </div>
-        {activity.avgPacePerKm && (
-          <div>
-            <p className="label-xs">{t("history.pace")}</p>
-            <p className="text-sm font-bold text-ink">{activity.avgPacePerKm}</p>
-          </div>
-        )}
-        {activity.avgHeartRate && (
-          <div>
-            <p className="label-xs">{t("history.avgHr")}</p>
-            <p className="text-sm font-bold text-ink">{activity.avgHeartRate} {t("history.bpm")}</p>
-          </div>
-        )}
-        {activity.elevationGainM && parseFloat(activity.elevationGainM) > 0 && (
-          <div>
-            <p className="label-xs">{t("history.elevation")}</p>
-            <p className="text-sm font-bold text-ink">
-              {Math.round(parseFloat(activity.elevationGainM))} m
-            </p>
-          </div>
-        )}
+      <div className="text-right flex-shrink-0 tabular-nums">
+        <p className="text-sm font-extrabold text-ink">
+          {activity.distanceKm ? `${fmt.number(parseFloat(activity.distanceKm), 1)} ${t("common.km")}` : duration}
+        </p>
+        {details && <p className="text-[11px] text-moss font-semibold">{details}</p>}
       </div>
     </Link>
+  );
+}
+
+/** The page of activities under one heading per week. */
+function ActivityWeeks({ activities }: { activities: Activity[] }) {
+  const t = useT();
+  const fmt = useFmt();
+  const weeks: { monday: string; rows: Activity[] }[] = [];
+  for (const a of activities) {
+    const monday = weekOf(a.startDateLocal);
+    if (weeks[weeks.length - 1]?.monday === monday) weeks[weeks.length - 1].rows.push(a);
+    else weeks.push({ monday, rows: [a] });
+  }
+  const thisWeek = weekOf(localToday());
+  return (
+    <div className="space-y-4">
+      {weeks.map((w) => (
+        <section key={w.monday}>
+          <h2 className="label-xs mb-1.5">
+            {w.monday === thisWeek ? t("today.thisWeek") : t("history.weekOf").replace("{d}", fmt.date(w.monday, { day: "numeric", month: "short", year: "numeric" }))}
+          </h2>
+          <div className="sticker overflow-hidden divide-y-2 divide-shade/40">
+            {w.rows.map((a) => <ActivityRow key={a.id} activity={a} />)}
+          </div>
+        </section>
+      ))}
+    </div>
   );
 }
 
@@ -253,24 +260,12 @@ export default function HistoryPage() {
   const total = data?.total ?? 0;
 
   return (
-    <main className="min-h-screen max-w-2xl mx-auto px-4 py-6 pb-24">
-      <div className="safe-top sticky top-0 z-30 bg-cream/95 backdrop-blur-sm -mx-4 px-4 mb-6">
-        {/* Mobile */}
-        <div className="md:hidden flex items-center gap-2 pb-2">
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img src="/icons/icon-64.png" alt="Brocco" className="w-6 h-6 rounded-full border-2 border-ink" />
-          <span className="font-extrabold text-sm text-ink">{t("history.title")}</span>
-          {data && <span className="text-xs text-sage font-bold ml-auto">{total} {fmt.plural(total, t("history.activityOne"), t("history.activityMany"))}</span>}
-        </div>
-        {/* Desktop */}
-        <div className="hidden md:flex items-center justify-between py-3">
-          <div>
-            <h1 className="text-2xl font-extrabold text-ink">{t("history.activityHistory")}</h1>
-            {data && <p className="text-sm text-moss font-semibold">{total} {fmt.plural(total, t("history.activityOne"), t("history.activityMany"))}</p>}
-          </div>
-          <DesktopNavLinks />
-        </div>
-      </div>
+    <main className="min-h-screen max-w-2xl mx-auto px-4 pb-24">
+      <PageHeader
+        title={t("history.title")}
+        right={data && <span className="text-xs text-sage font-bold">{total} {fmt.plural(total, t("history.activityOne"), t("history.activityMany"))}</span>}
+      />
+      <div className="h-4" />
 
       <TrendsSection />
 
@@ -279,6 +274,7 @@ export default function HistoryPage() {
           value={typeFilter}
           onChange={(e) => { setTypeFilter(e.target.value); setPage(1); }}
           className="field w-auto"
+          aria-label={t("history.filterLabel")}
         >
           <option value="">{t("history.all")}</option>
           <option value="Run">{t("history.runs")}</option>
@@ -287,6 +283,7 @@ export default function HistoryPage() {
           <option value="Swim">{t("history.swim")}</option>
           <option value="RockClimbing">{t("history.climbs")}</option>
           <option value="WeightTraining">{t("history.strength")}</option>
+          <option value="Yoga">{t("workout.tabYoga")}</option>
         </select>
       </div>
 
@@ -312,10 +309,8 @@ export default function HistoryPage() {
       ) : (
         <>
           <StaleStrip error={error} fetchedAt={fetchedAt} onRetry={refresh} className="mb-3" />
-          <div className={`space-y-3 ${isPrevious ? "opacity-60" : ""}`} aria-busy={isPrevious}>
-            {activities.map((a) => (
-              <ActivityCard key={a.id} activity={a} />
-            ))}
+          <div className={isPrevious ? "opacity-60" : ""} aria-busy={isPrevious}>
+            <ActivityWeeks activities={activities} />
           </div>
 
           {totalPages > 1 && (

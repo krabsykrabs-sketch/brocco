@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSession } from "@/lib/session";
 import { prisma } from "@/lib/db";
-import { getEventOccurrences, getPlannedWorkouts, parseWall } from "@/lib/schedule";
+import { getEventOccurrences, getPlannedWorkouts, parseWall, addDaysWall, wallDateString } from "@/lib/schedule";
 import { activityDayKey } from "@/lib/plan-progress";
 import { parseEventInput } from "@/lib/validation";
 import type { EventCategory, RecurrenceFreq } from "@prisma/client";
@@ -63,12 +63,29 @@ export async function GET(request: NextRequest) {
     }))
     .filter((a) => a.date >= from && a.date <= to);
 
+  // The week goal as the plan states it, so the calendar shows the same number
+  // as Today and Plan. Keyed by Monday; a plan may open with a partial week.
+  const planWeeks = await prisma.planWeek.findMany({
+    where: {
+      plan: { userId: session.userId, status: "active" },
+      startDate: { gte: addDaysWall(parseWall(from), -6), lte: parseWall(to) },
+      targetKm: { not: null },
+    },
+    orderBy: { startDate: "asc" },
+    select: { startDate: true, targetKm: true },
+  });
+  const weekTargets: Record<string, number> = {};
+  for (const w of planWeeks) {
+    const monday = wallDateString(addDaysWall(w.startDate, -((w.startDate.getUTCDay() + 6) % 7)));
+    weekTargets[monday] = Number(w.targetKm);
+  }
+
   // The calendar needs this to tell "missed" from "no way to know".
   const evProfile = await prisma.userProfile.findUnique({
     where: { userId: session.userId },
     select: { stravaAccessToken: true },
   });
-  return NextResponse.json({ events, workouts, activities, stravaConnected: !!evProfile?.stravaAccessToken });
+  return NextResponse.json({ events, workouts, activities, weekTargets, stravaConnected: !!evProfile?.stravaAccessToken });
 }
 
 /** POST /api/events — create event (manual form) */

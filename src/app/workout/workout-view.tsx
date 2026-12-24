@@ -16,6 +16,8 @@ import {
 import { guideFor } from "@/lib/exercise-guide";
 import ExerciseVisual, { hasExerciseVisual } from "./exercise-visual";
 import HowToSheet from "./how-to-sheet";
+import { Sheet } from "@/app/components/sheet";
+import { useApi } from "@/lib/use-api";
 import { useT, useLang } from "@/app/features-provider";
 import { fmtDate, type Lang } from "@/lib/i18n";
 import type { DictKey } from "@/lib/dict";
@@ -42,6 +44,16 @@ interface SavedWorkout {
   timesCompleted: number;
   pinned: boolean;
   createdAt: string;
+}
+
+/** The part of /api/today's workouts this screen needs. */
+interface TodaysWorkout {
+  workoutId: string;
+  title: string;
+  activityType: string;
+  targetDurationMin: number | null;
+  status: string;
+  completed: boolean;
 }
 
 interface RecentSession {
@@ -153,10 +165,40 @@ function WorkoutPreview({
     t("workout.adjustPrompt");
 
   return (
-    <div className="fixed inset-0 z-[70]">
-      <div className="absolute inset-0 bg-ink/40" onClick={onClose} />
-      <div className="absolute inset-x-0 bottom-0 max-h-[88vh] overflow-y-auto bg-paper border-t-2 border-ink rounded-t-2xl px-4 pt-4 pb-6 safe-bottom">
-        <div className="max-w-2xl mx-auto">
+    <>
+      <Sheet
+        title={data.title}
+        hideHeader
+        size="lg"
+        onClose={onClose}
+        footer={
+          <div className="space-y-2">
+            <button
+              onClick={() => onStart(effectiveDef, data.title, data.workoutId)}
+              className="btn-brocco w-full py-3"
+            >
+              {scaled ? t("workout.startAdjusted") : t("common.start")} ▶
+            </button>
+            <div className="flex gap-2">
+              <Link
+                href={`/chat?draft=${encodeURIComponent(adjustMsg)}`}
+                className="btn-quiet flex-1 py-2 text-xs text-center"
+              >
+                🥦 {t("workout.adjustWithBrocco")}
+              </Link>
+              {data.workoutId && (
+                <button
+                  onClick={() => onDelete(data.workoutId!, data.title)}
+                  className="btn-quiet px-4 py-2 text-xs text-clay"
+                >
+                  {t("common.delete")}
+                </button>
+              )}
+            </div>
+          </div>
+        }
+      >
+        <div className="pb-1">
           <div className="flex items-start justify-between gap-3 mb-1">
             <div className="min-w-0">
               <h2 className="text-lg font-extrabold text-ink">{data.title}</h2>
@@ -170,14 +212,15 @@ function WorkoutPreview({
               {data.workoutId && (
                 <button
                   onClick={() => onPinToggle(data.workoutId!, !data.pinned)}
-                  className={`text-lg ${data.pinned ? "" : "opacity-30"}`}
+                  className={`tap-target text-lg ${data.pinned ? "" : "opacity-30"}`}
+                  aria-pressed={!!data.pinned}
                   title={data.pinned ? t("workout.unpin") : t("workout.pinToTop")}
                   aria-label={data.pinned ? t("workout.unpin") : t("workout.pinToTop")}
                 >
                   📌
                 </button>
               )}
-              <button onClick={onClose} className="text-moss hover:text-ink text-xl leading-none" aria-label={t("common.close")}>
+              <button onClick={onClose} className="tap-target text-moss hover:text-ink text-xl leading-none" aria-label={t("common.close")}>
                 &times;
               </button>
             </div>
@@ -202,7 +245,7 @@ function WorkoutPreview({
                   <div className="flex items-center gap-1.5 flex-shrink-0">
                     <button
                       onClick={() => setRounds((r) => r.map((n, i) => (i === bi ? Math.max(1, n - 1) : n)))}
-                      className="w-6 h-6 flex items-center justify-center bg-ghost border-2 border-ink rounded-md text-xs font-extrabold sticker-press"
+                      className="tap-target w-8 h-8 flex items-center justify-center bg-ghost border-2 border-ink rounded-lg text-sm font-extrabold sticker-press"
                       aria-label={t("workout.fewerRounds")}
                     >
                       −
@@ -212,7 +255,7 @@ function WorkoutPreview({
                     </span>
                     <button
                       onClick={() => setRounds((r) => r.map((n, i) => (i === bi ? Math.min(maxRounds, n + 1) : n)))}
-                      className="w-6 h-6 flex items-center justify-center bg-ghost border-2 border-ink rounded-md text-xs font-extrabold sticker-press"
+                      className="tap-target w-8 h-8 flex items-center justify-center bg-ghost border-2 border-ink rounded-lg text-sm font-extrabold sticker-press"
                       aria-label={t("workout.moreRounds")}
                     >
                       +
@@ -287,36 +330,10 @@ function WorkoutPreview({
               </div>
             </div>
           )}
-
-          {/* Actions */}
-          <div className="mt-4 space-y-2">
-            <button
-              onClick={() => onStart(effectiveDef, data.title, data.workoutId)}
-              className="btn-brocco w-full py-3"
-            >
-              {scaled ? t("workout.startAdjusted") : t("common.start")} ▶
-            </button>
-            <div className="flex gap-2">
-              <Link
-                href={`/chat?draft=${encodeURIComponent(adjustMsg)}`}
-                className="btn-quiet flex-1 py-2 text-xs text-center"
-              >
-                🥦 {t("workout.adjustWithBrocco")}
-              </Link>
-              {data.workoutId && (
-                <button
-                  onClick={() => onDelete(data.workoutId!, data.title)}
-                  className="btn-quiet px-4 py-2 text-xs text-clay"
-                >
-                  {t("common.delete")}
-                </button>
-              )}
-            </div>
-          </div>
         </div>
-      </div>
+      </Sheet>
       {howTo && <HowToSheet name={howTo.name} art={howTo.art} note={howTo.note} onClose={() => setHowTo(null)} />}
-    </div>
+    </>
   );
 }
 
@@ -334,16 +351,16 @@ function CustomIntervalForm({ onStart }: { onStart: (def: WorkoutDefinition, tit
       <p className="text-sm font-bold text-ink mb-3">{t("workout.customIntervals")}</p>
       <div className="grid grid-cols-3 gap-2 mb-3">
         <div>
-          <label className="label-xs block mb-1 text-center">{t("workout.work")}</label>
-          <input type="number" min={5} max={600} value={work} onChange={(e) => setWork(Number(e.target.value))} className={numCls} />
+          <label htmlFor="iv-work" className="label-xs block mb-1 text-center">{t("workout.work")}</label>
+          <input type="number" id="iv-work" min={5} max={600} value={work} onChange={(e) => setWork(Number(e.target.value))} className={numCls} />
         </div>
         <div>
-          <label className="label-xs block mb-1 text-center">{t("workout.restSec")}</label>
-          <input type="number" min={0} max={600} value={rest} onChange={(e) => setRest(Number(e.target.value))} className={numCls} />
+          <label htmlFor="iv-rest" className="label-xs block mb-1 text-center">{t("workout.restSec")}</label>
+          <input type="number" id="iv-rest" min={0} max={600} value={rest} onChange={(e) => setRest(Number(e.target.value))} className={numCls} />
         </div>
         <div>
-          <label className="label-xs block mb-1 text-center">{t("workout.rounds")}</label>
-          <input type="number" min={1} max={50} value={rounds} onChange={(e) => setRounds(Number(e.target.value))} className={numCls} />
+          <label htmlFor="iv-rounds" className="label-xs block mb-1 text-center">{t("workout.rounds")}</label>
+          <input type="number" id="iv-rounds" min={1} max={50} value={rounds} onChange={(e) => setRounds(Number(e.target.value))} className={numCls} />
         </div>
       </div>
       <button
@@ -594,6 +611,11 @@ function WorkoutViewInner() {
     }
   }
 
+  const { data: day } = useApi<{ workouts?: TodaysWorkout[] }>("/api/today", { domains: ["plan", "activities"] });
+  const todays = (day?.workouts ?? []).filter(
+    (w) => !w.completed && w.status !== "skipped" && (tab === "yoga" ? w.activityType === "yoga" : w.activityType === "strength")
+  );
+
   if (active) {
     return (
       <WorkoutPlayer
@@ -664,6 +686,24 @@ function WorkoutViewInner() {
       </div>
 
       <div className="mt-4 space-y-5 pb-8">
+        {/* What the plan has for today comes before everything else on offer */}
+        {todays.length > 0 && (
+          <section data-testid="todays-session">
+            <h2 className="label-xs mb-2">{t("workout.plannedToday")}</h2>
+            <div className="space-y-2">
+              {todays.map((w) => (
+                <Link key={w.workoutId} href={`/workout?planned=${w.workoutId}`} className="sticker-lg sticker-press flex items-center gap-3 px-4 py-3">
+                  <span className="flex-1 min-w-0">
+                    <span className="block text-sm font-extrabold text-ink truncate">{w.title}</span>
+                    {w.targetDurationMin ? <span className="block text-xs text-moss font-semibold">~{w.targetDurationMin} {t("common.min")}</span> : null}
+                  </span>
+                  <span className="btn-brocco px-3 py-1.5 text-xs flex-shrink-0">{t("common.start")} ▶</span>
+                </Link>
+              ))}
+            </div>
+          </section>
+        )}
+
         {/* Ask Brocco */}
         <Link
           href={`/chat?msg=${encodeURIComponent(t(yogaTab ? "workout.askForYogaToday" : "workout.askForToday"))}`}
@@ -675,32 +715,6 @@ function WorkoutViewInner() {
             <p className="text-xs text-leaf font-bold">{t(yogaTab ? "workout.askBroccoYogaSub" : "workout.askBroccoSub")}</p>
           </div>
         </Link>
-
-        {/* Presets */}
-        <section>
-          <h2 className="label-xs mb-2">{t("workout.quickStart")}</h2>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-            {presets.map((p) => (
-              <button
-                key={p.key}
-                onClick={() =>
-                  setPreview({ workoutId: null, title: p.title, focus: p.focus, definition: p.definition })
-                }
-                className="sticker sticker-press text-left px-4 py-3"
-              >
-                <div className="flex items-center gap-2 mb-0.5">
-                  <span>{p.emoji}</span>
-                  <p className="text-sm font-bold text-ink">{p.title}</p>
-                  <span className="ml-auto text-[10px] text-sage font-bold tabular-nums">~{estimateDurationMin(p.definition)} {t("common.min")}</span>
-                </div>
-                <p className="text-xs text-moss font-semibold">{p.description}</p>
-              </button>
-            ))}
-          </div>
-        </section>
-
-        {/* Custom intervals — a timer thing, not a flow thing */}
-        {!yogaTab && <CustomIntervalForm onStart={(def, title) => startPlayer({ title, definition: def, workoutId: null })} />}
 
         {/* Saved workouts / flows of this kind */}
         <section>
@@ -736,13 +750,39 @@ function WorkoutViewInner() {
             {stalePlan.length > 0 && (
               <button
                 onClick={() => setShowStalePlan((v) => !v)}
-                className="text-xs text-sage font-bold mt-2 hover:text-ink"
+                className="min-h-11 text-xs text-sage font-bold hover:text-ink"
               >
                 {showStalePlan ? t("workout.hideOlder") : `${t("workout.showOlder")} (${stalePlan.length})`}
               </button>
             )}
           </section>
         )}
+
+        {/* Presets */}
+        <section>
+          <h2 className="label-xs mb-2">{t("workout.quickStart")}</h2>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            {presets.map((p) => (
+              <button
+                key={p.key}
+                onClick={() =>
+                  setPreview({ workoutId: null, title: p.title, focus: p.focus, definition: p.definition })
+                }
+                className="sticker sticker-press text-left px-4 py-3"
+              >
+                <div className="flex items-center gap-2 mb-0.5">
+                  <span>{p.emoji}</span>
+                  <p className="text-sm font-bold text-ink">{p.title}</p>
+                  <span className="ml-auto text-[10px] text-sage font-bold tabular-nums">~{estimateDurationMin(p.definition)} {t("common.min")}</span>
+                </div>
+                <p className="text-xs text-moss font-semibold">{p.description}</p>
+              </button>
+            ))}
+          </div>
+        </section>
+
+        {/* Custom intervals — a timer thing, not a flow thing */}
+        {!yogaTab && <CustomIntervalForm onStart={(def, title) => startPlayer({ title, definition: def, workoutId: null })} />}
       </div>
 
       {preview && (

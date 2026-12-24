@@ -1,8 +1,8 @@
 "use client";
 
 import { useState, useEffect } from "react";
-import { usePathname } from "next/navigation";
 import { useT } from "./features-provider";
+import { Sheet } from "./components/sheet";
 
 function isIOS(): boolean {
   if (typeof navigator === "undefined") return false;
@@ -26,30 +26,38 @@ function isStandalone(): boolean {
     || ("standalone" in window.navigator && (window.navigator as { standalone?: boolean }).standalone === true);
 }
 
-export function PWAInstallBanner() {
+/**
+ * "Add to home screen", as an ordinary card in the Today feed. It used to
+ * float over every screen, on top of content and of the calendar's + button.
+ */
+export function InstallCard() {
   const t = useT();
-  const pathname = usePathname();
   const [show, setShow] = useState(false);
-  const [showModal, setShowModal] = useState(false);
+  const [showSteps, setShowSteps] = useState(false);
 
+  // After mount: what the browser is, and what was dismissed, is unknown on the server.
   useEffect(() => {
     if (isStandalone()) return;
-    if (typeof window === "undefined") return;
-    const dismissed = localStorage.getItem("brocco_pwa_dismissed");
-    if (dismissed) return;
-    // Show after a short delay so it doesn't appear during initial load
-    const t = setTimeout(() => setShow(true), 2000);
-    return () => clearTimeout(t);
+    try {
+      if (localStorage.getItem("brocco_pwa_dismissed")) return;
+    } catch {
+      return;
+    }
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setShow(true);
   }, []);
 
   function dismiss() {
     setShow(false);
-    setShowModal(false);
-    localStorage.setItem("brocco_pwa_dismissed", "1");
+    setShowSteps(false);
+    try {
+      localStorage.setItem("brocco_pwa_dismissed", "1");
+    } catch {
+      /* storage unavailable */
+    }
   }
 
-  // Not over the chat composer or a running workout — there the bottom edge is the UI.
-  if (!show || pathname.startsWith("/chat") || pathname.startsWith("/kitchen/chat") || pathname.startsWith("/workout")) return null;
+  if (!show) return null;
 
   const ios = isIOS();
   const android = isAndroid();
@@ -57,28 +65,16 @@ export function PWAInstallBanner() {
 
   return (
     <>
-      {/* Banner */}
-      {!showModal && (
-        <div className="md:hidden fixed bottom-16 left-0 right-0 z-40 px-4 pb-2" style={{ paddingBottom: "env(safe-area-inset-bottom, 0px)" }}>
-          <div className="sticker p-3 flex items-center gap-3">
-            <span className="text-xl flex-shrink-0">&#x1F4F1;</span>
-            <p className="text-xs text-ink font-semibold flex-1">{t("shell.installBanner")}</p>
-            <button onClick={() => setShowModal(true)} className="tap-target text-xs text-leaf font-bold flex-shrink-0 hover:opacity-70">{t("shell.showMe")}</button>
-            <button onClick={dismiss} aria-label={t("common.close")} className="tap-target text-base leading-none text-moss flex-shrink-0 hover:text-ink px-1">&times;</button>
-          </div>
-        </div>
-      )}
+      <div className="md:hidden mb-4 sticker p-3 flex items-center gap-3" data-testid="install-card">
+        <span className="text-xl flex-shrink-0">&#x1F4F1;</span>
+        <p className="text-xs text-ink font-semibold flex-1">{t("shell.installBanner")}</p>
+        <button onClick={() => setShowSteps(true)} className="tap-target text-xs text-leaf font-bold flex-shrink-0 hover:opacity-70">{t("shell.showMe")}</button>
+        <button onClick={dismiss} aria-label={t("common.close")} className="tap-target text-base leading-none text-moss flex-shrink-0 hover:text-ink px-1">&times;</button>
+      </div>
 
-      {/* Modal */}
-      {showModal && (
-        <div className="fixed inset-0 z-[60] flex items-end justify-center bg-ink/40" onClick={dismiss}>
-          <div className="bg-paper border-t-2 border-ink rounded-t-2xl w-full max-w-lg p-5 pb-8" onClick={(e) => e.stopPropagation()}
-            style={{ paddingBottom: "calc(env(safe-area-inset-bottom, 0px) + 2rem)" }}>
-            <div className="flex items-center justify-between mb-4">
-              <h3 className="text-base font-extrabold text-ink">{t("shell.installTitle")}</h3>
-              <button onClick={dismiss} aria-label={t("common.close")} className="tap-target text-moss hover:text-ink text-xl leading-none">&times;</button>
-            </div>
-
+      {showSteps && (
+        <Sheet title={t("shell.installTitle")} titleSize="lg" onClose={() => setShowSteps(false)}>
+          <div className="pb-2">
             {ios && !safari && (
               <div className="bg-sun-soft border-2 border-sun rounded-xl p-3 mb-4">
                 <p className="text-sm text-ink font-bold">{t("shell.switchToSafari")}</p>
@@ -108,7 +104,7 @@ export function PWAInstallBanner() {
               <p className="text-sm text-moss">{t("shell.otherDevice")}</p>
             )}
           </div>
-        </div>
+        </Sheet>
       )}
     </>
   );

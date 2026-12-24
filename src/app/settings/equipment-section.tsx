@@ -116,7 +116,7 @@ export function EquipmentSection() {
               <button
                 key={s}
                 onClick={() => save([...equipment, s])}
-                className="bg-card border-2 border-shade rounded-full px-2.5 py-0.5 text-xs text-moss font-bold hover:border-ink hover:text-ink"
+                className="bg-card border-2 border-shade rounded-full px-3 min-h-9 text-xs text-moss font-bold hover:border-ink hover:text-ink"
               >
                 + {equipmentLabel(s, t)}
               </button>

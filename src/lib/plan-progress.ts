@@ -60,7 +60,7 @@ export function isAutoDetectable(activityType: string, stravaConnected: boolean)
 /** "unconfirmed" = past, no activity, and no way there could have been one. */
 export type WorkoutOutcome = "done" | "missed" | "unconfirmed" | "skipped" | "today_pending" | "upcoming" | "rest";
 
-export function workoutOutcome<T extends MatchableActivity>(
+export function workoutOutcome<T extends Pick<MatchableActivity, "activityType">>(
   workout: { dateStr: string; activityType: string; workoutType: string; status: string; detectable?: boolean },
   byDay: Map<string, T[]>,
   todayStr: string,

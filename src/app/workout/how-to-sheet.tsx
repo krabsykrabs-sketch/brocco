@@ -6,6 +6,7 @@ import { guideFor } from "@/lib/exercise-guide";
 import { artEntryFor, artExtraViewsFor, isRightSide, type ArtViewKey } from "@/lib/exercise-art";
 import { EXERCISE_FIGURES } from "@/lib/exercise-figures";
 import { exerciseLoop } from "@/lib/exercise-loops";
+import { useSheetHistory } from "@/lib/sheet-history";
 import type { DictKey } from "@/lib/dict";
 
 const VIEW_KEY: Record<ArtViewKey, DictKey> = { top: "art.viewTop", front: "art.viewFront", side: "art.viewSide", back: "art.viewBack" };
@@ -25,12 +26,15 @@ export default function HowToSheet({
   art,
   note,
   onClose,
+  ownHistory = true,
 }: {
   name: string;
   art?: string | null;
   /** The workout's own note for this exercise, shown above the standing cue. */
   note?: string;
   onClose: () => void;
+  /** False inside the player, which handles the back gesture for its own sheets. */
+  ownHistory?: boolean;
 }) {
   const t = useT();
   const lang = useLang();
@@ -40,6 +44,7 @@ export default function HowToSheet({
   const entry = artEntryFor(name, art);
   const extraViews = entry && !exerciseLoop(entry.slug) && !EXERCISE_FIGURES[entry.slug] ? artExtraViewsFor(name, art) : [];
   const closeRef = useRef<HTMLButtonElement>(null);
+  useSheetHistory(() => { onClose(); return true; }, ownHistory);
 
   useEffect(() => {
     closeRef.current?.focus();

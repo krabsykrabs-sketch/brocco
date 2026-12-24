@@ -301,7 +301,7 @@ function IntensitySection({
         <button
           onClick={handleAnalyze}
           disabled={analyzing}
-          className="text-xs text-moss font-bold hover:text-leaf disabled:opacity-50 transition-colors"
+          className="tap-target text-xs text-moss font-bold hover:text-leaf disabled:opacity-50 transition-colors"
         >
           {analyzing ? t("activity.analyzing") : analysis ? t("activity.reanalyze") : t("activity.analyzeRun")}
         </button>
@@ -430,7 +430,7 @@ export default function ActivityDetailPage() {
       <div className="flex items-center justify-between mb-6">
         <Link
           href="/history"
-          className="text-sm text-moss font-bold hover:text-ink transition-colors"
+          className="flex items-center min-h-11 pr-3 text-sm text-moss font-bold hover:text-ink transition-colors"
         >
           &larr; {t("history.title")}
         </Link>

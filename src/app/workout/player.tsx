@@ -12,6 +12,7 @@ import { localeFor } from "@/lib/i18n";
 import FlowStage from "./flow-stage";
 import RpePills from "@/app/activity/rpe-pills";
 import { saveActiveWorkout, clearActiveWorkout } from "@/lib/workout-resume";
+import { enterFromSheet } from "@/lib/sheet-history";
 import { logWorkout, type WorkoutLog } from "@/lib/workout-log";
 
 /**
@@ -431,7 +432,7 @@ export default function WorkoutPlayer({ title, definition, workoutId, resume, on
   finishedRef.current = finished;
   const leftRef = useRef(false);
   useEffect(() => {
-    const push = () => window.history.pushState({ ...(window.history.state ?? {}), [HISTORY_MARK]: true }, "");
+    const push = () => enterFromSheet(HISTORY_MARK);
     if (!window.history.state?.[HISTORY_MARK]) push();
     const onPop = () => {
       if (leftRef.current) return; // our own history.back() from exitPlayer
@@ -937,7 +938,7 @@ export default function WorkoutPlayer({ title, definition, workoutId, resume, on
       )}
 
       {howTo && shown && (
-        <HowToSheet name={shown.label} art={shown.art} note={shown.note} onClose={closeHowTo} />
+        <HowToSheet name={shown.label} art={shown.art} note={shown.note} onClose={closeHowTo} ownHistory={false} />
       )}
 
       {/* Quit confirmation */}

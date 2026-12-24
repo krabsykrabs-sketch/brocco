@@ -7,7 +7,7 @@ import { MANUAL_TYPE_FOR_KIND, isCompatibleType } from "@/lib/activity-types";
  * POST /api/workouts/[id]/resolve — the one-tap answer to "did it happen?"
  * for sessions the app cannot detect on its own (climbing, off-app strength,
  * anything Strava doesn't record). Body: { outcome: "done" | "skipped",
- * durationMin? }.
+ * durationMin? }, or "reopen" to take a "skipped" back.
  *
  * "done" marks the planned workout completed AND logs a manual activity on
  * that day, so weekly goals, the plan's session counts and Brocco's context
@@ -27,8 +27,14 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
   if (!w) return NextResponse.json({ error: "Not found" }, { status: 404 });
 
   const body = await request.json().catch(() => ({}));
-  const outcome = body.outcome === "skipped" ? "skipped" : body.outcome === "done" ? "done" : null;
-  if (!outcome) return NextResponse.json({ error: 'outcome must be "done" or "skipped"' }, { status: 400 });
+  const outcome = (["done", "skipped", "reopen"] as const).find((o) => o === body.outcome);
+  if (!outcome) return NextResponse.json({ error: 'outcome must be "done", "skipped" or "reopen"' }, { status: 400 });
+
+  // Undo of a "skipped" tap. Only that: a session that was done stays done.
+  if (outcome === "reopen") {
+    await prisma.plannedWorkout.updateMany({ where: { id: w.id, status: "skipped" }, data: { status: "planned" } });
+    return NextResponse.json({ ok: true, outcome });
+  }
 
   if (outcome === "skipped") {
     await prisma.plannedWorkout.update({ where: { id: w.id }, data: { status: "skipped" } });

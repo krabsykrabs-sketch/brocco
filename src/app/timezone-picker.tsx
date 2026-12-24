@@ -43,11 +43,13 @@ export default function TimezonePicker({
   value,
   onChange,
   invalid = false,
+  label,
 }: {
   value: string;
   onChange: (tz: string) => void;
   /** Marks the control for assistive tech; the caller draws the message. */
   invalid?: boolean;
+  label?: string;
 }) {
   const t = useT();
   const zones = useSyncExternalStore(subscribeNever, getZones, serverNull);
@@ -58,7 +60,7 @@ export default function TimezonePicker({
   return (
     <div className="space-y-1">
       {zones ? (
-        <select value={value} onChange={(e) => onChange(e.target.value)} aria-invalid={invalid || undefined} className={inputCls}>
+        <select value={value} onChange={(e) => onChange(e.target.value)} aria-label={label} aria-invalid={invalid || undefined} className={inputCls}>
           {/* Keep a stored-but-unknown value selectable rather than silently jumping */}
           {value && !zones.includes(value) && <option value={value}>{value}</option>}
           {zones.map((z) => (
@@ -70,7 +72,7 @@ export default function TimezonePicker({
           value={value}
           onChange={(e) => onChange(e.target.value)}
           placeholder={t("settings.timezonePlaceholder")}
-          aria-invalid={invalid || undefined}
+          aria-label={label} aria-invalid={invalid || undefined}
           className={inputCls}
         />
       )}
